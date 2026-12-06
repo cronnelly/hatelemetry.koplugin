@@ -4,6 +4,7 @@
 
 describe("main.lua", function()
     local shown, dirty, logged, scheduled, store = {}, 0, {}, {}, {}
+    local typed -- what the next input dialog's text field holds
     local connected = true
     local cfg = { host = "ha.example.com", port = 443, https = true, webhook_id = "abc123",
         token = "left over from REST mode" }
@@ -26,7 +27,11 @@ describe("main.lua", function()
         ["gettext"] = function(s) return s end,
         ["ui/uimanager"] = UIManager,
         ["ui/event"] = { new = function(_, name) return { name = name } end },
-        ["ui/widget/inputdialog"] = { new = function(_, o) return o end },
+        ["ui/widget/inputdialog"] = { new = function(_, o)
+            o.onShowKeyboard = function() end
+            o.getInputText = function() return typed end
+            return o
+        end },
         ["ui/widget/infomessage"] = { new = function(_, o) return o end },
         ["ui/widget/container/widgetcontainer"] = {
             extend = function(self, o)
@@ -413,6 +418,83 @@ describe("main.lua", function()
                     result = { count = 1, checked = 2, failed = 0, plugins = { { name = "Alpha" } } } }
                 assert.is_true(plugin:push(true))
                 assert.is_nil(HATelemetry._updates_check)
+            end)
+        end)
+    end)
+
+    local DAYS_ITEM = "Plugin update check every (days)"
+    local function days_item(items)
+        for _, entry in ipairs(items) do
+            if entry.text_func and entry.text_func():find(DAYS_ITEM, 1, true) then return entry end
+        end
+    end
+    local function checked_days_ago(days)
+        local at = os.time() - days * 24 * 3600
+        return { attempted_at = at, checked_at = at + 30,
+            result = { count = 0, checked = 2, failed = 0, plugins = {} } }
+    end
+
+    it("checks online every 3 days unless the menu says otherwise", function()
+        with_child_modules(Fakes.ffiutil(), function()
+            run({ true, {} }, function(plugin, items)
+                plugin.ui.appstore = appstore()
+                assert.are.equal(3, plugin.settings.updates_check_days)
+                assert.are.equal(DAYS_ITEM .. ": 3", days_item(items).text_func())
+                store[UPDATES_KEY] = checked_days_ago(2)
+                assert.is_true(plugin:push(true))
+                assert.is_nil(HATelemetry._updates_check)
+                store[UPDATES_KEY] = checked_days_ago(4)
+                assert.is_true(plugin:push(true))
+                assert.is_not_nil(HATelemetry._updates_check)
+            end)
+            run({ true, {} }, function(plugin)
+                plugin.ui.appstore = appstore()
+                plugin.settings.updates_check_days = 5
+                store[UPDATES_KEY] = checked_days_ago(4)
+                assert.is_true(plugin:push(true))
+                assert.is_nil(HATelemetry._updates_check)
+            end)
+        end)
+    end)
+
+    it("the menu sets the days between online checks, 1 to 30, and saves them", function()
+        run({ true, {} }, function(plugin, items)
+            plugin.ui.appstore = appstore()
+            local updated = 0
+            local function set(text)
+                typed = text
+                days_item(items).callback({ updateItems = function() updated = updated + 1 end })
+                shown[#shown].buttons[1][2].callback()
+            end
+            set("5")
+            assert.are.equal(5, plugin.settings.updates_check_days)
+            assert.are.equal(5, store["hatelemetry"].updates_check_days)
+            assert.are.equal(DAYS_ITEM .. ": 5", days_item(items).text_func())
+            assert.are.equal("5", (function() typed = "x"; days_item(items).callback({}); return shown[#shown].input end)())
+            set("1.9")
+            assert.are.equal(1, plugin.settings.updates_check_days)
+            for _, bad in ipairs({ "0", "31", "-2", "soon", "" }) do
+                set(bad)
+                assert.are.equal(1, plugin.settings.updates_check_days)
+            end
+            assert.are.equal(2, updated)
+            plugin.ui.appstore = nil
+            assert.is_false(days_item(items).enabled_func())
+        end)
+    end)
+
+    it("a damaged saved value counts as 3 days and does not break the menu", function()
+        with_child_modules(Fakes.ffiutil(), function()
+            run({ true, {} }, function(plugin, items)
+                plugin.ui.appstore = appstore()
+                for _, bad in ipairs({ "soon", 0, 400, false }) do
+                    plugin.settings.updates_check_days = bad
+                    assert.are.equal(DAYS_ITEM .. ": 3", days_item(items).text_func())
+                end
+                plugin.settings.updates_check_days = "soon"
+                store[UPDATES_KEY] = checked_days_ago(4)
+                assert.is_true(plugin:push(true))
+                assert.is_not_nil(HATelemetry._updates_check)
             end)
         end)
     end)

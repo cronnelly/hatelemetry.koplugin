@@ -273,11 +273,20 @@ describe("PluginUpdates.due", function()
         assert.is_true(PluginUpdates.due({ attempted_at = now + 60 }, now))
     end)
 
-    it("waits a week after a complete check", function()
-        local saved = { attempted_at = now - 6 * day, checked_at = now - 6 * day + 30, result = good }
-        assert.is_false(PluginUpdates.due(saved, now))
-        saved = { attempted_at = now - 7 * day, checked_at = now - 7 * day + 30, result = good }
-        assert.is_true(PluginUpdates.due(saved, now))
+    it("waits three days after a complete check, or the time it is given", function()
+        local function checked(days_ago)
+            return { attempted_at = now - days_ago * day, checked_at = now - days_ago * day + 30, result = good }
+        end
+        assert.is_false(PluginUpdates.due(checked(2), now))
+        assert.is_true(PluginUpdates.due(checked(3), now))
+        assert.is_false(PluginUpdates.due(checked(6), now, 7 * day))
+        assert.is_true(PluginUpdates.due(checked(7), now, 7 * day))
+        assert.is_true(PluginUpdates.due(checked(1), now, day))
+    end)
+
+    it("still tries again after a day, whatever the time between complete checks", function()
+        assert.is_false(PluginUpdates.due({ attempted_at = now - 3600 }, now, 7 * day))
+        assert.is_true(PluginUpdates.due({ attempted_at = now - day }, now, 7 * day))
     end)
 
     it("tries again after a day when the last try gave no result", function()

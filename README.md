@@ -9,7 +9,7 @@
 > - **Webhook only.** The legacy REST mode (sensors written straight into Home Assistant with a long-lived token) is removed, with its `token` setting, its *Entity prefix* menu item, `ha_client.lua` and `sensors.lua`. A `token` left in an existing `ha_config.lua` is ignored.
 > - **Test connection works in webhook mode**: it sends a real check-in and shows Home Assistant's answer. Upstream's only tested the REST mode and reported "token is not set" to webhook users.
 > - **A wrong `webhook_id` is reported as a failure.** Home Assistant answers 200 with an empty body for an id it doesn't know, which upstream counts as success.
-> - **Pending plugin updates.** Where the [AppStore plugin](https://github.com/omer-faruq/appstore.koplugin) is installed, this plugin asks it about once a week, in a background process, which installed plugins have an update waiting, and sends the count and the names with every check-in. While something is pending it also looks, without network, whether the update has been installed, so Home Assistant follows within moments of KOReader restarting. Our fork of the integration shows them as `sensor.koreader_plugin_updates`. It uses AppStore's own update check (written against AppStore v1.15.0); if that changes, the fields are left out and check-ins go on as before.
+> - **Pending plugin updates.** Where the [AppStore plugin](https://github.com/omer-faruq/appstore.koplugin) is installed, this plugin asks it every 3 days (the number of days is a menu setting), in a background process, which installed plugins have an update waiting, and sends the count and the names with every check-in. While something is pending it also looks, without network, whether the update has been installed, so Home Assistant follows within moments of KOReader restarting. Our fork of the integration shows them as `sensor.koreader_plugin_updates`. It uses AppStore's own update check (written against AppStore v1.15.0); if that changes, the fields are left out and check-ins go on as before.
 > - **Its own releases, from v0.5.0.** Upstream's last release is v0.4.0; this fork's version numbers go on from there by themselves.
 > - **A neutral example address in `ha_config.sample.lua`** (`homeassistant.example.com`), where upstream has its author's own server.
 >
@@ -70,13 +70,16 @@ KOReader reads `ha_config.lua` when it starts: restart it after a change.
   it doesn't know). Commands waiting in Home Assistant are applied, as on any check-in.
 - **Check plugin updates** — ask the AppStore plugin now which installed plugins have an
   update waiting (it shows the last count). Greyed out without AppStore. See below.
+- **Plugin update check every (days)** — days between the online checks (3 by default,
+  1 to 30).
 - **Show current snapshot** — preview the data that would be sent.
 
 ### Plugin updates
 
 With the [AppStore plugin](https://github.com/omer-faruq/appstore.koplugin) installed, a
-check-in starts a check when the last one is a week old (a day old, if it failed or GitHub
-left some plugins unanswered). The check runs AppStore's own update check in a background
+check-in starts a check when the last one is 3 days old (a day old, if it failed or GitHub
+left some plugins unanswered). *Plugin update check every (days)* in the menu changes the
+3, from 1 to 30. The check runs AppStore's own update check in a background
 process, so nothing appears on screen and the reader stays usable; the result is saved,
 sent at once when it changed, and sent with every check-in from then on.
 
