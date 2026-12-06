@@ -159,9 +159,10 @@ function HATelemetry:checkPluginUpdates(force)
             logger.info("[HATelemetry]: plugin updates:", result.count, "pending,",
                 result.checked, "checked,", result.failed, "failed")
         end
-        -- Tell Home Assistant now. Through the plugin alive now, which may not be `self`.
+        -- Tell Home Assistant now, when something changed or the check was asked for.
+        -- Through the plugin alive now, which may not be `self`.
         local current = HATelemetry._current
-        local settings = changed and current and current.settings
+        local settings = (changed or force) and current and current.settings
         if settings and (settings.enabled or settings.loop_enabled) then
             local ok_push, push_err = pcall(current.push, current, true)
             if not ok_push then logger.info("[HATelemetry]: check-in after the check -", push_err) end

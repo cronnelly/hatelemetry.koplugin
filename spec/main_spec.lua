@@ -439,6 +439,17 @@ describe("main.lua", function()
                 assert.are.equal(2, #posts)
                 assert.are.equal(1, posts[2].plugin_updates)
                 assert.is_true(store[UPDATES_KEY].attempted_at > at)
+
+                -- Asked again with one pending and the look without network due: still
+                -- the online check, and its result is sent though nothing changed.
+                HATelemetry._rechecked_at = nil
+                reply[2] = { { type = "check_plugin_updates" } }
+                assert.is_true(plugin:push(true))
+                reply[2] = {}
+                run_scheduled()
+                assert.are.equal(4, #store_app.lookups)
+                assert.are.equal(4, #posts)
+                assert.are.equal(1, posts[4].plugin_updates)
             end)
         end)
     end)
