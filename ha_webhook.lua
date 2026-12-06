@@ -8,6 +8,21 @@ function HAWebhook.build_url(cfg)
         protocol, cfg.host, cfg.port, cfg.webhook_id)
 end
 
+-- The webhook_id that ha_config.sample.lua ships with.
+local SAMPLE_WEBHOOK_ID = "ColeSeuWebhookIdAqui"
+
+-- Returns ok(boolean), message(string|nil). The message never holds the id.
+function HAWebhook.validate(cfg)
+    if type(cfg) ~= "table" then return false, "ha_config.lua does not return a table" end
+    if type(cfg.host) ~= "string" or cfg.host == "" then return false, "host is empty" end
+    if type(cfg.port) ~= "number" then return false, "port must be a number" end
+    if type(cfg.webhook_id) ~= "string" or cfg.webhook_id == ""
+        or cfg.webhook_id == SAMPLE_WEBHOOK_ID then
+        return false, "webhook_id is not set"
+    end
+    return true, nil
+end
+
 -- json_encode: function(table) -> string
 function HAWebhook.build_request(cfg, snapshot, json_encode)
     local body = json_encode(snapshot)
@@ -23,14 +38,15 @@ function HAWebhook.build_request(cfg, snapshot, json_encode)
 end
 
 -- json_decode: function(string) -> table
--- Retorna sempre uma lista (array) de comandos (pode ser vazia).
+-- Retorna sempre uma lista (array) de comandos (pode ser vazia), and whether the
+-- reply came from the integration: it always answers with a "commands" list.
 function HAWebhook.parse_commands(response_body, json_decode)
-    if not response_body or response_body == "" then return {} end
+    if not response_body or response_body == "" then return {}, false end
     local ok, decoded = pcall(json_decode, response_body)
-    if not ok or type(decoded) ~= "table" then return {} end
+    if not ok or type(decoded) ~= "table" then return {}, false end
     local cmds = decoded.commands
-    if type(cmds) ~= "table" then return {} end
-    return cmds
+    if type(cmds) ~= "table" then return {}, false end
+    return cmds, true
 end
 
 -- Envia o snapshot e devolve ok(boolean), commands(list), err(string|nil), kind(string|nil).
@@ -58,7 +74,13 @@ function HAWebhook.post(cfg, snapshot)
         return false, {}, tostring(code) .. " | " .. table.concat(response_body), "http"
     end
 
-    local commands = HAWebhook.parse_commands(table.concat(response_body), rapidjson.decode)
+    local commands, recognised =
+        HAWebhook.parse_commands(table.concat(response_body), rapidjson.decode)
+    if not recognised then
+        -- Home Assistant answers 200 with an empty body for a webhook id it doesn't know.
+        return false, {}, "Home Assistant answered, but not its KOReader integration."
+            .. " Check webhook_id.", "reply"
+    end
     return true, commands, nil, nil
 end
 

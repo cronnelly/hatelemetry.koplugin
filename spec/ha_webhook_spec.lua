@@ -47,3 +47,53 @@ describe("HAWebhook.parse_commands", function()
         assert.are.equal(0, #cmds)
     end)
 end)
+
+describe("HAWebhook.parse_commands, second result", function()
+    it("says the reply came from the integration when it has a commands list", function()
+        local _, recognised = HAWebhook.parse_commands('{"commands":[]}',
+            function() return { commands = {} } end)
+        assert.is_true(recognised)
+    end)
+    it("says it did not for an empty body (what HA answers for an unknown webhook id)", function()
+        local cmds, recognised = HAWebhook.parse_commands("", function() error("not called") end)
+        assert.are.equal(0, #cmds)
+        assert.is_false(recognised)
+    end)
+    it("says it did not for a body that is not JSON or has no commands list", function()
+        local _, not_json = HAWebhook.parse_commands("<html>", function() error("bad json") end)
+        assert.is_false(not_json)
+        local _, no_list = HAWebhook.parse_commands("{}", function() return {} end)
+        assert.is_false(no_list)
+    end)
+end)
+
+describe("HAWebhook.validate", function()
+    local good = { host = "ha.example.com", port = 443, https = true, webhook_id = "abc123" }
+    local function with(changes)
+        local cfg = {}
+        for k, v in pairs(good) do cfg[k] = v end
+        for k, v in pairs(changes) do cfg[k] = v end
+        return cfg
+    end
+
+    it("accepts a complete config, and one that still has an old token key", function()
+        assert.is_true((HAWebhook.validate(good)))
+        assert.is_true((HAWebhook.validate(with{ token = "left over from REST mode" })))
+    end)
+    it("refuses a missing, empty or sample webhook_id", function()
+        local cfg = with{}
+        cfg.webhook_id = nil
+        assert.is_false((HAWebhook.validate(cfg)))
+        assert.is_false((HAWebhook.validate(with{ webhook_id = "" })))
+        local ok, msg = HAWebhook.validate(with{ webhook_id = "ColeSeuWebhookIdAqui" })
+        assert.is_false(ok)
+        assert.are.equal("webhook_id is not set", msg)
+    end)
+    it("refuses an empty host and a port that is not a number", function()
+        assert.is_false((HAWebhook.validate(with{ host = "" })))
+        assert.is_false((HAWebhook.validate(with{ port = "443" })))
+    end)
+    it("refuses a config that is not a table", function()
+        assert.is_false((HAWebhook.validate(nil)))
+    end)
+end)

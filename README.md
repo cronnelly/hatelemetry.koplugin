@@ -4,11 +4,14 @@
 
 # HA Telemetry — KOReader plugin
 
-> **This is a fork** of [hudsonbrendon/hatelemetry.koplugin](https://github.com/hudsonbrendon/hatelemetry.koplugin). It adds, on top of upstream `main` (v0.4.0):
+> **This is a fork** of [hudsonbrendon/hatelemetry.koplugin](https://github.com/hudsonbrendon/hatelemetry.koplugin). It differs from upstream `main` (v0.4.0) in this:
 > - **`frontlight_max` in every check-in**: the top of the device's frontlight scale (24 or 25 on a Kindle, 100 on a Kobo), so Home Assistant can end its frontlight slider there. Used by our fork of the integration, [cronnelly/ha-koreader](https://github.com/cronnelly/ha-koreader); upstream's integration ignores the field.
+> - **Webhook only.** The legacy REST mode (sensors written straight into Home Assistant with a long-lived token) is removed, with its `token` setting, its *Entity prefix* menu item, `ha_client.lua` and `sensors.lua`. A `token` left in an existing `ha_config.lua` is ignored.
+> - **Test connection works in webhook mode**: it sends a real check-in and shows Home Assistant's answer. Upstream's only tested the REST mode and reported "token is not set" to webhook users.
+> - **A wrong `webhook_id` is reported as a failure.** Home Assistant answers 200 with an empty body for an id it doesn't know, which upstream counts as success.
 > - **A neutral example address in `ha_config.sample.lua`** (`homeassistant.example.com`), where upstream has its author's own server.
 >
-> Of the plugin's code, only `snapshot.lua` differs from upstream: to install the fork over upstream's plugin, copy that file into `koreader/plugins/hatelemetry.koplugin/` and restart KOReader.
+> To switch a reader from upstream's plugin to this fork, copy `main.lua`, `ha_webhook.lua`, `snapshot.lua` and `_meta.lua` over the old ones (keep your `ha_config.lua`), delete `ha_client.lua` and `sensors.lua`, and restart KOReader.
 
 KOReader plugin that pushes reading and device **telemetry** from a Kindle (or any
 KOReader device) to **Home Assistant**, and **applies commands** sent back from Home
@@ -20,13 +23,9 @@ Companion Home Assistant integration: **[ha-koreader](https://github.com/cronnel
 ## How it works
 
 On each check-in (sleep/wake, open/close a book, or a periodic loop) the plugin builds a
-snapshot and sends it to Home Assistant. There are two modes:
-
-- **Webhook (native, recommended)** — sends the snapshot to the
-  [ha-koreader](https://github.com/cronnelly/ha-koreader) integration, which exposes
-  all entities **and** returns control commands in the response. Full telemetry + control.
-- **REST (legacy)** — writes sensors directly to Home Assistant's `/api/states` using a
-  long-lived token. Telemetry only; no control from Home Assistant.
+snapshot and posts it to the webhook of the
+[ha-koreader](https://github.com/cronnelly/ha-koreader) integration, which exposes all
+entities **and** returns control commands in the response.
 
 > **e-ink note:** commands from Home Assistant are applied on the device's next check-in
 > with WiFi on — not instant while the screen is off.
@@ -55,17 +54,18 @@ Copy `ha_config.sample.lua` to `ha_config.lua` (gitignored) and fill it in:
 | `host` | Home Assistant host (e.g. `homeassistant.local`) |
 | `port` | Port (e.g. `8123`, or `443` behind TLS) |
 | `https` | `true` if Home Assistant uses HTTPS |
-| `webhook_id` | **Webhook mode:** the id from the integration's webhook URL. Leave empty for REST mode. |
-| `token` | **REST mode:** a Home Assistant long-lived access token. Leave `""` for webhook mode. |
+| `webhook_id` | The id at the end of the webhook URL that the integration shows when you add a reader. Treat it as a password: it is the only thing protecting the webhook. |
 
-The mode is chosen automatically: a non-empty `webhook_id` enables webhook mode, otherwise
-the plugin falls back to REST with `token`.
+KOReader reads `ha_config.lua` when it starts: restart it after a change.
 
 ## Menu (Tools → HA Telemetry)
 
 - **Send telemetry on sleep/wake & open/close** — push on lifecycle events.
 - **Periodic updates while awake** — push on a timed loop.
-- **Test connection** — send one snapshot now and report success/failure.
+- **Update interval (s)** — seconds between timed check-ins (300 by default).
+- **Test connection** — send a real check-in now and show the result: success, or the reason
+  (no network, a setting missing in `ha_config.lua`, Home Assistant's error, or a `webhook_id`
+  it doesn't know). Commands waiting in Home Assistant are applied, as on any check-in.
 - **Show current snapshot** — preview the data that would be sent.
 
 ## Telemetry sent
@@ -105,7 +105,7 @@ the plugin falls back to REST with `token`.
 | `warmth` | Frontlight warmth | `sensor.koreader_warmth` / `number.koreader_warmth` |
 | `last_seen` | Snapshot timestamp | attribute |
 
-## Commands applied (webhook mode)
+## Commands applied
 
 Commands returned by Home Assistant are applied on the next check-in:
 

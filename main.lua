@@ -1,5 +1,6 @@
 --- hatelemetry.koplugin
--- Pushes KOReader reading + device telemetry to Home Assistant via the REST API.
+-- Pushes KOReader reading + device telemetry to Home Assistant's KOReader integration
+-- (a webhook) and applies the commands that come back.
 
 local _ = require("gettext")
 local UIManager = require("ui/uimanager")
@@ -13,8 +14,6 @@ local NetworkMgr = require("ui/network/manager")
 local logger = require("logger")
 
 local Snapshot = require("snapshot")
-local Sensors = require("sensors")
-local HAClient = require("ha_client")
 local HAWebhook = require("ha_webhook")
 local Commands = require("commands")
 
@@ -33,7 +32,6 @@ local HATelemetry = WidgetContainer:extend{
 }
 
 HATelemetry.default_settings = {
-    entity_prefix = "koreader",
     enabled = false,
     loop_enabled = false,
     interval = 300,   -- periodic push interval (s) while awake
@@ -152,46 +150,37 @@ function HATelemetry:commandDeps()
     }
 end
 
---- Coleta o snapshot e envia ao Home Assistant (webhook nativo ou REST legado).
+--- One check-in: sends the snapshot to Home Assistant and applies the commands that
+-- come back. The timer, the sleep/wake events and "Test connection" all go through
+-- here. Returns ok(boolean), err(string|nil).
 function HATelemetry:push(reading)
+    local ok_cfg, cfg_err = HAWebhook.validate(ha_config)
+    if not ok_cfg then
+        if not self._config_logged then
+            logger.info("[HATelemetry]: ha_config.lua -", cfg_err)
+            self._config_logged = true
+        end
+        return false, "Config error: " .. cfg_err
+    end
+
     if not NetworkMgr:isConnected() then
         if not self._offline_logged then
             logger.info("[HATelemetry]: sem rede, pulando envio")
             self._offline_logged = true
         end
-        return
+        return false, "No network connection"
     end
     self._offline_logged = false
 
-    local snap = self:collect(reading)
-
-    local use_webhook = ha_config.webhook_id ~= nil
-        and ha_config.webhook_id ~= ""
-        and ha_config.webhook_id ~= "ColeSeuWebhookIdAqui"
-
-    if use_webhook then
-        local ok_post, commands, err = HAWebhook.post(ha_config, snap)
-        if not ok_post then
-            logger.info("[HATelemetry]: webhook falhou -", err)
-            return
-        end
-        if commands and #commands > 0 then
-            Commands.apply_all(commands, self:commandDeps())
-        end
-        return
+    local ok_post, commands, err = HAWebhook.post(ha_config, self:collect(reading))
+    if not ok_post then
+        logger.info("[HATelemetry]: webhook falhou -", err)
+        return false, err
     end
-
-    -- Modo legado: um POST por entidade em /api/states.
-    local entities = Sensors.build(snap, { prefix = self.settings.entity_prefix })
-    for _, entity in ipairs(entities) do
-        local ok_post, err, kind = HAClient.post(ha_config, entity)
-        if not ok_post then
-            logger.info("[HATelemetry]: push falhou para", entity.entity_id, "-", err)
-            if kind == "connection" then
-                break
-            end
-        end
+    if commands and #commands > 0 then
+        Commands.apply_all(commands, self:commandDeps())
     end
+    return true, nil
 end
 
 --- Periodic push loop that reschedules itself while awake.
@@ -268,42 +257,6 @@ function HATelemetry:addToMainMenu(menu_items)
 
     table.insert(sub, {
         text_func = function()
-            return string.format("Entity prefix: '%s'", self.settings.entity_prefix)
-        end,
-        keep_menu_open = true,
-        callback = function(touchmenu_instance)
-            local dialog
-            dialog = InputDialog:new{
-                title = "Set entity prefix",
-                input = self.settings.entity_prefix,
-                input_type = "string",
-                buttons = {{
-                    { text = _("Cancel"), id = "close",
-                      callback = function() UIManager:close(dialog) end },
-                    { text = _("Set"), is_enter_default = true,
-                      callback = function()
-                          local v = dialog:getInputText()
-                          if v and v ~= "" then
-                              local clean = v:lower():gsub("[%s%-]+", "_")
-                                  :gsub("[^%w_]", ""):gsub("^_+", ""):gsub("_+$", "")
-                              if clean ~= "" then
-                                  self.settings.entity_prefix = clean
-                                  self:saveSettings()
-                                  if self.settings.enabled then self:push(true) end
-                                  touchmenu_instance:updateItems()
-                              end
-                          end
-                          UIManager:close(dialog)
-                      end },
-                }},
-            }
-            UIManager:show(dialog)
-            dialog:onShowKeyboard()
-        end,
-    })
-
-    table.insert(sub, {
-        text_func = function()
             return string.format("Update interval (s): %d", self.settings.interval)
         end,
         separator = true,
@@ -342,24 +295,13 @@ function HATelemetry:addToMainMenu(menu_items)
         text = "Test connection",
         keep_menu_open = true,
         callback = function()
-            local ok_cfg, msg = HAClient.validate(ha_config)
-            if not ok_cfg then
-                UIManager:show(InfoMessage:new{ text = "Config error: " .. msg })
-                return
-            end
-            local ok_post, err = HAClient.post(ha_config, {
-                entity_id = "binary_sensor." .. self.settings.entity_prefix .. "_status",
-                state = "on",
-                attributes = {
-                    friendly_name = "KOReader Status",
-                    last_seen = os.date("!%Y-%m-%dT%H:%M:%SZ"),
-                },
+            -- A real check-in, the one the timer sends: Home Assistant gets the full
+            -- snapshot, and commands waiting there are applied.
+            local ok_push, err = self:push(true)
+            UIManager:show(InfoMessage:new{
+                text = ok_push and "Success: Home Assistant accepted the check-in."
+                    or "Failure:\n" .. tostring(err),
             })
-            if ok_post then
-                UIManager:show(InfoMessage:new{ text = "Success!" })
-            else
-                UIManager:show(InfoMessage:new{ text = "Failure:\n" .. tostring(err) })
-            end
         end,
     })
 
