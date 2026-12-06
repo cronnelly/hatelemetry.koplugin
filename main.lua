@@ -16,6 +16,10 @@ local logger = require("logger")
 local Snapshot = require("snapshot")
 local HAWebhook = require("ha_webhook")
 local Commands = require("commands")
+local PluginUpdates = require("plugin_updates")
+
+-- Where the last plugin-update check is kept: { attempted_at, checked_at, result }.
+local UPDATES_KEY = "hatelemetry_plugin_updates"
 
 -- KOReader version module (guarded: keeps the plugin loadable if it is ever absent).
 local ok_ver, Version = pcall(require, "version")
@@ -90,7 +94,56 @@ function HATelemetry:collect(reading_override)
     if reading_override ~= nil then
         snap.reading = reading_override
     end
+    -- Only while AppStore is installed: without it the saved result just goes stale.
+    if self.ui and self.ui.appstore then
+        PluginUpdates.add_to_snapshot(snap, G_reader_settings:readSetting(UPDATES_KEY))
+    end
     return snap
+end
+
+--- Asks the AppStore plugin, in a child process, which installed plugins have an
+-- update waiting. The result is saved and goes out with every later check-in.
+-- Starts only when a check is due (weekly), unless forced. Returns started(boolean),
+-- and a reason when it did not start and was forced.
+function HATelemetry:checkPluginUpdates(force)
+    if HATelemetry._updates_check then return false, "A check is already running." end
+    local appstore = self.ui and self.ui.appstore
+    if not appstore then return false, "The AppStore plugin is not installed." end
+    local saved = G_reader_settings:readSetting(UPDATES_KEY) or {}
+    local now = os.time()
+    if not force and not PluginUpdates.due(saved, now) then return false end
+
+    -- Recorded before the child starts: a check that dies is not tried again at once.
+    saved.attempted_at = now
+    G_reader_settings:saveSetting(UPDATES_KEY, saved)
+    G_reader_settings:flush()
+
+    local deps = {
+        appstore = appstore,
+        ffiutil = require("ffi/util"),
+        json = require("rapidjson"),
+        now = os.time,
+        schedule = function(seconds, fn) UIManager:scheduleIn(seconds, fn) end,
+    }
+    local handle, err = PluginUpdates.run(deps, function(result, reason)
+        HATelemetry._updates_check = nil
+        if not result then
+            logger.info("[HATelemetry]: plugin update check failed -", reason)
+            return
+        end
+        saved.checked_at = os.time()
+        saved.result = result
+        G_reader_settings:saveSetting(UPDATES_KEY, saved)
+        G_reader_settings:flush()
+        logger.info("[HATelemetry]: plugin updates:", result.count, "pending,",
+            result.checked, "checked,", result.failed, "failed")
+    end)
+    if not handle then
+        logger.info("[HATelemetry]: plugin update check did not start -", err)
+        return false, "Could not start the check: " .. tostring(err)
+    end
+    HATelemetry._updates_check = { handle = handle, deps = deps }
+    return true
 end
 
 --- Constrói as dependências usadas para aplicar comandos no Kindle.
@@ -179,6 +232,13 @@ function HATelemetry:push(reading)
     end
     if commands and #commands > 0 then
         Commands.apply_all(commands, self:commandDeps())
+    elseif reading ~= false then
+        -- Not on the way to sleep, and not when a command (restart, suspend) may be
+        -- about to end this process. Guarded: this must never fail a check-in.
+        local ok_check, check_err = pcall(self.checkPluginUpdates, self)
+        if not ok_check then
+            logger.info("[HATelemetry]: plugin update check -", check_err)
+        end
     end
     return true, nil
 end
@@ -203,6 +263,10 @@ function HATelemetry:onCloseDocument()
 end
 
 function HATelemetry:onSuspend()
+    local check = HATelemetry._updates_check
+    if check then -- its network goes away with the reader's
+        PluginUpdates.stop(check.deps, check.handle, "the reader went to sleep")
+    end
     if self.settings.loop_enabled then
         UIManager:unschedule(self.pushLoop)
     end
@@ -301,6 +365,25 @@ function HATelemetry:addToMainMenu(menu_items)
             UIManager:show(InfoMessage:new{
                 text = ok_push and "Success: Home Assistant accepted the check-in."
                     or "Failure:\n" .. tostring(err),
+            })
+        end,
+    })
+
+    table.insert(sub, {
+        text_func = function()
+            local saved = G_reader_settings:readSetting(UPDATES_KEY)
+            local result = type(saved) == "table" and PluginUpdates.sanitize(saved.result)
+            if not result then return "Check plugin updates" end
+            return string.format("Check plugin updates (last: %d pending)", result.count)
+        end,
+        enabled_func = function() return self.ui ~= nil and self.ui.appstore ~= nil end,
+        keep_menu_open = true,
+        callback = function()
+            local started, reason = self:checkPluginUpdates(true)
+            UIManager:show(InfoMessage:new{
+                text = started and "Checking in the background. The result goes to Home"
+                    .. " Assistant with the next check-in after it finishes."
+                    or tostring(reason),
             })
         end,
     })

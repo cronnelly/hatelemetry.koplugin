@@ -1,0 +1,330 @@
+local PluginUpdates = require("plugin_updates")
+local Fakes = require("spec.plugin_updates_fakes")
+
+-- Invented plugins: one with a newer release, one up to date, one never matched with
+-- a repository, one whose repository has no releases and a newer version in its files.
+local function installed()
+    return {
+        { dirname = "alpha.koplugin", name = "Alpha", version = "1.0", owner = "someone", repo = "alpha" },
+        { dirname = "beta.koplugin", name = "Beta", version = "2.3", owner = "someone", repo = "beta" },
+        { dirname = "byhand.koplugin", name = "Copied by hand", version = "0.1" },
+        { dirname = "gamma.koplugin", name = "Gamma", version = "0.9", owner = "other", repo = "gamma" },
+    }
+end
+local function remote()
+    return {
+        ["alpha.koplugin"] = { release = "v1.1", version = "1.1", ts = 1700000000 },
+        ["beta.koplugin"] = { release = "v2.3", version = "2.3", ts = 1700000000 },
+        ["gamma.koplugin"] = { version = "1.0", ts = 1700000500 },
+    }
+end
+
+describe("PluginUpdates.check", function()
+    it("counts and names the plugins AppStore says have an update", function()
+        local appstore = Fakes.appstore(installed(), remote())
+        local result = PluginUpdates.check(appstore, 1800000000)
+        assert.are.equal(2, result.count)
+        assert.are.equal(3, result.checked)
+        assert.are.equal(0, result.failed)
+        assert.are.equal(2, #result.plugins)
+        assert.are.equal("Alpha", result.plugins[1].name)
+        assert.are.equal("1.0", result.plugins[1].installed)
+        assert.are.equal("v1.1", result.plugins[1].available)
+        assert.are.equal("Gamma", result.plugins[2].name)
+        assert.are.equal("1.0", result.plugins[2].available)
+        -- a plugin not matched with a repository is not looked up
+        assert.are.equal(3, #appstore.lookups)
+    end)
+
+    it("does not let the lookup write AppStore's install records", function()
+        local appstore = Fakes.appstore(installed(), remote())
+        PluginUpdates.check(appstore, 1800000000)
+        assert.are.equal(0, appstore.record_writes)
+    end)
+
+    it("forgets what AppStore knew before, so a release that is gone is not reported", function()
+        local answers = remote()
+        answers["alpha.koplugin"] = { version = "1.0", ts = 1700000000 }
+        local appstore = Fakes.appstore(installed(), answers)
+        appstore.updates_state = { remote_info = {
+            ["alpha.koplugin"] = { release_tag_name = "v9.9", release_published_at = 1 },
+        } }
+        local result = PluginUpdates.check(appstore, 1800000000)
+        assert.are.equal(1, result.count)
+        assert.are.equal("Gamma", result.plugins[1].name)
+    end)
+
+    it("counts a lookup with no date as failed: GitHub's API did not answer", function()
+        -- A rate-limited lookup still returns the version it read from the repository's
+        -- files, with a zero date and no error.
+        local answers = remote()
+        answers["alpha.koplugin"] = { version = "1.0", ts = 0 }
+        local result = PluginUpdates.check(Fakes.appstore(installed(), answers), 1800000000)
+        assert.are.equal(1, result.failed)
+        assert.are.equal(3, result.checked)
+        assert.are.equal(1, result.count)
+    end)
+
+    it("counts a lookup that reports an error as failed", function()
+        local answers = remote()
+        answers["beta.koplugin"] = { ts = 0, err = "HTTP 403" }
+        local result = PluginUpdates.check(Fakes.appstore(installed(), answers), 1800000000)
+        assert.are.equal(1, result.failed)
+        assert.are.equal(2, result.count)
+    end)
+
+    it("gives no result when no lookup got an answer", function()
+        local answers = {
+            ["alpha.koplugin"] = { ts = 0, err = "HTTP 403" },
+            ["beta.koplugin"] = { version = "2.3", ts = 0 },
+            ["gamma.koplugin"] = { err = "timeout" },
+        }
+        local result, reason = PluginUpdates.check(Fakes.appstore(installed(), answers), 1800000000)
+        assert.is_nil(result)
+        assert.are.equal("no answer from GitHub for any plugin", reason)
+    end)
+
+    it("reports zero when nothing is matched with a repository", function()
+        local appstore = Fakes.appstore({ { dirname = "byhand.koplugin", name = "By hand", version = "1" } }, {})
+        local result = PluginUpdates.check(appstore, 1800000000)
+        assert.are.equal(0, result.count)
+        assert.are.equal(0, result.checked)
+        assert.are.equal(0, #result.plugins)
+    end)
+
+    it("gives no result, and no error, for an AppStore without these methods", function()
+        local result, reason
+        assert.has_no.errors(function()
+            result, reason = PluginUpdates.check({ collectUpdateSummary = function() end }, 1)
+        end)
+        assert.is_nil(result)
+        assert.is_not_nil(reason)
+        assert.is_nil((PluginUpdates.check(nil, 1)))
+    end)
+end)
+
+describe("PluginUpdates.sanitize", function()
+    it("keeps a result's numbers and names", function()
+        local out = PluginUpdates.sanitize({ count = 2, checked = 5, failed = 1, plugins = {
+            { name = "Alpha", installed = "1.0", available = "v1.1" }, { name = "Gamma" } } })
+        assert.are.equal(2, out.count)
+        assert.are.equal(5, out.checked)
+        assert.are.equal(1, out.failed)
+        assert.are.equal("v1.1", out.plugins[1].available)
+        assert.is_nil(out.plugins[2].installed)
+    end)
+
+    it("turns what is not a result into nil", function()
+        assert.is_nil(PluginUpdates.sanitize(nil))
+        assert.is_nil(PluginUpdates.sanitize("2"))
+        assert.is_nil(PluginUpdates.sanitize({ plugins = {} }))
+        assert.is_nil(PluginUpdates.sanitize({ count = -1 }))
+        assert.is_nil(PluginUpdates.sanitize({ count = 0 / 0 }))
+    end)
+
+    it("accepts a result with no list, and versions that are numbers", function()
+        local out = PluginUpdates.sanitize({ count = 1.0, plugins = { { name = "Alpha", installed = 1.5 } } })
+        assert.are.equal(1, out.count)
+        assert.are.equal(0, out.checked)
+        assert.are.equal("1.5", out.plugins[1].installed)
+        assert.are.equal(0, #PluginUpdates.sanitize({ count = 0 }).plugins)
+    end)
+
+    it("lists at most MAX_LISTED plugins and skips entries without a name", function()
+        local plugins = { { installed = "1" }, "nonsense" }
+        for i = 1, 30 do plugins[#plugins + 1] = { name = "Plugin " .. i } end
+        local out = PluginUpdates.sanitize({ count = 30, plugins = plugins })
+        assert.are.equal(PluginUpdates.MAX_LISTED, #out.plugins)
+        assert.are.equal("Plugin 1", out.plugins[1].name)
+        assert.are.equal(30, out.count)
+    end)
+
+    it("cuts long text without splitting a UTF-8 character, and drops control characters", function()
+        local long = string.rep("a", PluginUpdates.MAX_TEXT - 1) .. "é" .. "tail" -- é is 2 bytes
+        local out = PluginUpdates.sanitize({ count = 1, plugins = {
+            { name = long, installed = "1\n2\t3", available = string.rep("日", 40) } } })
+        assert.are.equal(string.rep("a", PluginUpdates.MAX_TEXT - 1), out.plugins[1].name)
+        assert.are.equal("1 2 3", out.plugins[1].installed)
+        assert.are.equal(string.rep("日", 20), out.plugins[1].available) -- 3 bytes each
+    end)
+end)
+
+describe("PluginUpdates.run", function()
+    local function deps(ffiutil, appstore)
+        local sched = Fakes.scheduler()
+        return {
+            appstore = appstore or Fakes.appstore(installed(), remote()),
+            ffiutil = ffiutil,
+            json = Fakes.json(),
+            schedule = sched.schedule,
+            now = function() return 1800000000 end,
+        }, sched
+    end
+
+    -- The child stops every settings file from being written; here it runs in-process.
+    local function with_settings_module(fn)
+        local before = package.loaded["luasettings"]
+        local flushed = 0
+        local LuaSettings = { flush = function() flushed = flushed + 1 end }
+        package.loaded["luasettings"] = LuaSettings
+        local ok, err = pcall(fn, LuaSettings, function() return flushed end)
+        package.loaded["luasettings"] = before
+        if not ok then error(err, 0) end
+    end
+
+    it("hands back the result once the child has finished, and closes the pipe", function()
+        with_settings_module(function()
+            local ffiutil = Fakes.ffiutil({ polls_until_done = 2 })
+            local d, sched = deps(ffiutil)
+            local got, calls = nil, 0
+            local handle = PluginUpdates.run(d, function(result) got = result; calls = calls + 1 end)
+            assert.is_not_nil(handle)
+            assert.are.equal(PluginUpdates.POLL, sched.tasks[1].seconds)
+            sched.run(); sched.run()
+            assert.is_nil(got)
+            sched.run()
+            assert.are.equal(1, calls)
+            assert.are.equal(2, got.count)
+            assert.are.equal("Alpha", got.plugins[1].name)
+            assert.is_true(ffiutil.closed)
+            assert.are.equal(0, #sched.tasks)
+        end)
+    end)
+
+    it("stops settings files being written in the child", function()
+        with_settings_module(function(LuaSettings, flushed)
+            PluginUpdates.run((deps(Fakes.ffiutil())), function() end)
+            LuaSettings.flush()
+            assert.are.equal(0, flushed())
+        end)
+    end)
+
+    it("reports the reason when the check gives no result", function()
+        with_settings_module(function()
+            local d, sched = deps(Fakes.ffiutil(), {})
+            local got, reason = "unset", nil
+            PluginUpdates.run(d, function(result, why) got, reason = result, why end)
+            sched.run()
+            assert.is_nil(got)
+            assert.are.equal("the AppStore plugin has no update check this plugin knows", reason)
+        end)
+    end)
+
+    it("reports an error thrown inside AppStore as a reason", function()
+        with_settings_module(function()
+            local broken = Fakes.appstore(installed(), remote())
+            broken.fetchRemoteVersionForRecord = function() error("renamed upstream") end
+            local d, sched = deps(Fakes.ffiutil(), broken)
+            local got, reason = "unset", nil
+            PluginUpdates.run(d, function(result, why) got, reason = result, why end)
+            sched.run()
+            assert.is_nil(got)
+            assert.is_not_nil(reason:find("renamed upstream", 1, true))
+        end)
+    end)
+
+    it("says so when the child cannot be started", function()
+        local d, sched = deps(Fakes.ffiutil({ fork_fails = true }))
+        local handle, reason = PluginUpdates.run(d, function() error("must not be called") end)
+        assert.is_nil(handle)
+        assert.are.equal("fork failed: no memory", reason)
+        assert.are.equal(0, #sched.tasks)
+    end)
+
+    it("kills a child that takes too long, collects it and reports it", function()
+        local ffiutil = Fakes.ffiutil({ child_hangs = true })
+        local d, sched = deps(ffiutil)
+        local got, reason, calls = "unset", nil, 0
+        PluginUpdates.run(d, function(result, why) got, reason, calls = result, why, calls + 1 end)
+        for _ = 1, PluginUpdates.TIMEOUT / PluginUpdates.POLL - 1 do sched.run() end
+        assert.is_false(ffiutil.killed)
+        sched.run()
+        assert.is_true(ffiutil.killed)
+        assert.are.equal(0, calls)
+        sched.run()
+        assert.are.equal(1, calls)
+        assert.is_nil(got)
+        assert.are.equal("timed out", reason)
+        assert.is_true(ffiutil.closed)
+        assert.are.equal(0, #sched.tasks)
+    end)
+
+    it("stop() kills a running check, once", function()
+        local ffiutil = Fakes.ffiutil({ child_hangs = true })
+        local d, sched = deps(ffiutil)
+        local reason
+        local handle = PluginUpdates.run(d, function(_, why) reason = why end)
+        PluginUpdates.stop(d, handle, "the reader went to sleep")
+        PluginUpdates.stop(d, handle, "again")
+        assert.is_true(ffiutil.killed)
+        sched.run()
+        assert.are.equal("the reader went to sleep", reason)
+    end)
+end)
+
+describe("PluginUpdates.due", function()
+    local day = 24 * 3600
+    local now = 1800000000
+    local good = { count = 0, checked = 3, failed = 0, plugins = {} }
+
+    it("is due when never tried, or when the clock went backwards", function()
+        assert.is_true(PluginUpdates.due(nil, now))
+        assert.is_true(PluginUpdates.due({}, now))
+        assert.is_true(PluginUpdates.due({ attempted_at = now + 60 }, now))
+    end)
+
+    it("waits a week after a complete check", function()
+        local saved = { attempted_at = now - 6 * day, checked_at = now - 6 * day + 30, result = good }
+        assert.is_false(PluginUpdates.due(saved, now))
+        saved = { attempted_at = now - 7 * day, checked_at = now - 7 * day + 30, result = good }
+        assert.is_true(PluginUpdates.due(saved, now))
+    end)
+
+    it("tries again after a day when the last try gave no result", function()
+        local saved = { attempted_at = now - 3600, checked_at = now - 8 * day, result = good }
+        assert.is_false(PluginUpdates.due(saved, now))
+        saved.attempted_at = now - day
+        assert.is_true(PluginUpdates.due(saved, now))
+        assert.is_false(PluginUpdates.due({ attempted_at = now - 3600 }, now))
+        assert.is_true(PluginUpdates.due({ attempted_at = now - day }, now))
+    end)
+
+    it("tries again after a day when some lookups failed", function()
+        local partial = { count = 1, checked = 3, failed = 1, plugins = {} }
+        local saved = { attempted_at = now - day, checked_at = now - day + 30, result = partial }
+        assert.is_true(PluginUpdates.due(saved, now))
+        saved = { attempted_at = now - day + 60, checked_at = now - day + 90, result = partial }
+        assert.is_false(PluginUpdates.due(saved, now))
+    end)
+end)
+
+describe("PluginUpdates.add_to_snapshot", function()
+    it("adds the saved result to a check-in", function()
+        local snapshot = { battery_level = 80 }
+        PluginUpdates.add_to_snapshot(snapshot, { checked_at = 1800000000, result = {
+            count = 1, checked = 4, failed = 0,
+            plugins = { { name = "Alpha", installed = "1.0", available = "v1.1" } } } })
+        assert.are.equal(1, snapshot.plugin_updates)
+        assert.are.equal(4, snapshot.plugin_updates_checked)
+        assert.are.equal(0, snapshot.plugin_updates_failed)
+        assert.are.equal("2027-01-15T08:00:00Z", snapshot.plugin_updates_at)
+        assert.are.equal("Alpha", snapshot.plugin_update_list[1].name)
+        assert.are.equal(80, snapshot.battery_level)
+    end)
+
+    it("leaves the list out when nothing is pending: an empty Lua table is sent as {}", function()
+        local snapshot = {}
+        PluginUpdates.add_to_snapshot(snapshot, { checked_at = 1800000000,
+            result = { count = 0, checked = 4, failed = 0, plugins = {} } })
+        assert.are.equal(0, snapshot.plugin_updates)
+        assert.is_nil(snapshot.plugin_update_list)
+    end)
+
+    it("adds nothing before the first result, or from a damaged one", function()
+        for _, saved in ipairs({ false, {}, { attempted_at = 5 }, { result = "x" }, { result = { count = "many" } } }) do
+            local snapshot = {}
+            PluginUpdates.add_to_snapshot(snapshot, saved or nil)
+            assert.is_nil(next(snapshot))
+        end
+    end)
+end)

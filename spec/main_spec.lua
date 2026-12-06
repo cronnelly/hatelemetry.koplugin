@@ -3,7 +3,7 @@
 -- be undone from Home Assistant.
 
 describe("main.lua", function()
-    local shown, dirty, logged = {}, 0, {}
+    local shown, dirty, logged, scheduled, store = {}, 0, {}, {}, {}
     local connected = true
     local cfg = { host = "ha.example.com", port = 443, https = true, webhook_id = "abc123",
         token = "left over from REST mode" }
@@ -12,7 +12,7 @@ describe("main.lua", function()
     local UIManager = {
         show = function(_, widget) shown[#shown + 1] = widget end,
         close = function() end,
-        scheduleIn = function() end,
+        scheduleIn = function(_, seconds, fn) scheduled[#scheduled + 1] = { seconds = seconds, fn = fn } end,
         unschedule = function() end,
         setDirty = function() dirty = dirty + 1 end,
         suspend = function() end,
@@ -65,7 +65,8 @@ describe("main.lua", function()
 
     -- Runs fn with a fresh plugin, KOReader's settings global and a stubbed network post.
     local function run(reply, fn)
-        shown, dirty, logged = {}, 0, {}
+        shown, dirty, logged, scheduled, store = {}, 0, {}, {}, {}
+        HATelemetry._updates_check = nil
         local posts = {}
         local real_post, real_settings = HAWebhook.post, rawget(_G, "G_reader_settings")
         HAWebhook.post = function(_, snapshot)
@@ -73,8 +74,11 @@ describe("main.lua", function()
             return reply[1], reply[2], reply[3], reply[4]
         end
         _G.G_reader_settings = {
-            readSetting = function() return saved_settings end,
-            saveSetting = function() end,
+            readSetting = function(_, key)
+                if key == "hatelemetry" then return saved_settings end
+                return store[key]
+            end,
+            saveSetting = function(_, key, value) store[key] = value end,
             flush = function() end,
             isTrue = function() return false end,
         }
@@ -169,6 +173,158 @@ describe("main.lua", function()
         end)
         cfg.webhook_id = "abc123"
         if not ok then error(err, 0) end
+    end)
+
+    -- Plugin updates: main.lua's part is when a check starts and where its result goes.
+    local Fakes = require("spec.plugin_updates_fakes")
+    local UPDATES_KEY = "hatelemetry_plugin_updates"
+    local CHECK_ITEM = "Check plugin updates"
+
+    local function appstore()
+        return Fakes.appstore({
+            { dirname = "alpha.koplugin", name = "Alpha", version = "1.0", owner = "someone", repo = "alpha" },
+            { dirname = "beta.koplugin", name = "Beta", version = "2.3", owner = "someone", repo = "beta" },
+        }, {
+            ["alpha.koplugin"] = { release = "v1.1", version = "1.1", ts = 1700000000 },
+            ["beta.koplugin"] = { release = "v2.3", version = "2.3", ts = 1700000000 },
+        })
+    end
+
+    -- main.lua asks for these two when a check starts, not when it loads.
+    local function with_child_modules(ffiutil, fn)
+        local names = { "ffi/util", "rapidjson", "luasettings" }
+        local before = {}
+        for _, name in ipairs(names) do before[name] = package.loaded[name] end
+        package.loaded["ffi/util"] = ffiutil
+        package.loaded["rapidjson"] = Fakes.json()
+        package.loaded["luasettings"] = { flush = function() end }
+        local ok, err = pcall(fn)
+        for _, name in ipairs(names) do package.loaded[name] = before[name] end
+        if not ok then error(err, 0) end
+    end
+
+    local function run_scheduled()
+        local waiting = scheduled
+        scheduled = {}
+        for _, task in ipairs(waiting) do task.fn() end
+    end
+
+    local function check_item(items)
+        for _, entry in ipairs(items) do
+            if entry.text_func and entry.text_func():find(CHECK_ITEM, 1, true) then return entry end
+        end
+    end
+
+    it("a check-in starts the plugin-update check when one is due, and later check-ins carry the result", function()
+        local ffiutil = Fakes.ffiutil()
+        with_child_modules(ffiutil, function()
+            run({ true, {} }, function(plugin, items, posts)
+                plugin.ui.appstore = appstore()
+                assert.is_true(plugin:push(true))
+                assert.is_nil(posts[1].plugin_updates) -- nothing known yet
+                assert.is_not_nil(store[UPDATES_KEY].attempted_at)
+                assert.is_not_nil(HATelemetry._updates_check)
+                run_scheduled()
+                assert.is_nil(HATelemetry._updates_check)
+                assert.are.equal(1, store[UPDATES_KEY].result.count)
+
+                assert.is_true(plugin:push(true))
+                assert.are.equal(1, posts[2].plugin_updates)
+                assert.are.equal(2, posts[2].plugin_updates_checked)
+                assert.are.equal(0, posts[2].plugin_updates_failed)
+                assert.are.equal("Alpha", posts[2].plugin_update_list[1].name)
+                assert.are.equal("v1.1", posts[2].plugin_update_list[1].available)
+                -- and no second check: the next one is a week away
+                assert.is_nil(HATelemetry._updates_check)
+                assert.are.equal(0, #scheduled)
+                assert.are.equal(CHECK_ITEM .. " (last: 1 pending)", check_item(items).text_func())
+            end)
+        end)
+    end)
+
+    it("without AppStore nothing starts, nothing is sent and the menu item is off", function()
+        with_child_modules(Fakes.ffiutil({ fork_fails = true }), function()
+            run({ true, {} }, function(plugin, items, posts)
+                store[UPDATES_KEY] = { checked_at = 1800000000,
+                    result = { count = 3, checked = 3, failed = 0, plugins = {} } }
+                assert.is_true(plugin:push(true))
+                assert.is_nil(posts[1].plugin_updates) -- a result from before AppStore was removed
+                assert.is_nil(HATelemetry._updates_check)
+                assert.is_false(check_item(items).enabled_func())
+                check_item(items).callback()
+                assert.are.equal("The AppStore plugin is not installed.", shown[1].text)
+            end)
+        end)
+    end)
+
+    it("no check starts on the way to sleep, or when commands came back", function()
+        with_child_modules(Fakes.ffiutil(), function()
+            run({ true, {} }, function(plugin)
+                plugin.ui.appstore = appstore()
+                assert.is_true(plugin:push(false))
+                assert.is_nil(store[UPDATES_KEY])
+            end)
+            run({ true, { { type = "refresh" } } }, function(plugin)
+                plugin.ui.appstore = appstore()
+                assert.is_true(plugin:push(true))
+                assert.is_nil(store[UPDATES_KEY])
+            end)
+        end)
+    end)
+
+    it("a check that cannot start, or throws, never fails the check-in", function()
+        with_child_modules(Fakes.ffiutil({ fork_fails = true }), function()
+            run({ true, {} }, function(plugin, items)
+                plugin.ui.appstore = appstore()
+                item(items, "Test connection").callback()
+                assert.are.equal("Success: Home Assistant accepted the check-in.", shown[1].text)
+                assert.is_nil(HATelemetry._updates_check)
+            end)
+        end)
+        with_child_modules({ runInSubProcess = function() error("boom") end }, function()
+            run({ true, {} }, function(plugin)
+                plugin.ui.appstore = appstore()
+                assert.is_true(plugin:push(true))
+                assert.is_nil(HATelemetry._updates_check)
+            end)
+        end)
+    end)
+
+    it("the menu item checks now, even when no check is due, and only one at a time", function()
+        local ffiutil = Fakes.ffiutil({ polls_until_done = 1 })
+        with_child_modules(ffiutil, function()
+            run({ true, {} }, function(plugin, items)
+                plugin.ui.appstore = appstore()
+                store[UPDATES_KEY] = { attempted_at = os.time(), checked_at = os.time(),
+                    result = { count = 0, checked = 2, failed = 0, plugins = {} } }
+                assert.are.equal(CHECK_ITEM .. " (last: 0 pending)", check_item(items).text_func())
+                check_item(items).callback()
+                assert.is_not_nil(shown[1].text:find("Checking in the background", 1, true))
+                check_item(items).callback()
+                assert.are.equal("A check is already running.", shown[2].text)
+                run_scheduled(); run_scheduled()
+                assert.are.equal(1, store[UPDATES_KEY].result.count)
+                assert.are.equal(CHECK_ITEM .. " (last: 1 pending)", check_item(items).text_func())
+            end)
+        end)
+    end)
+
+    it("going to sleep stops a running check, and the old result stays", function()
+        local ffiutil = Fakes.ffiutil({ child_hangs = true })
+        with_child_modules(ffiutil, function()
+            run({ true, {} }, function(plugin)
+                plugin.ui.appstore = appstore()
+                store[UPDATES_KEY] = { attempted_at = 5, checked_at = 6,
+                    result = { count = 4, checked = 4, failed = 0, plugins = {} } }
+                assert.is_true(plugin:push(true))
+                assert.is_not_nil(HATelemetry._updates_check)
+                plugin:onSuspend()
+                assert.is_true(ffiutil.killed)
+                run_scheduled()
+                assert.is_nil(HATelemetry._updates_check)
+                assert.are.equal(4, store[UPDATES_KEY].result.count)
+            end)
+        end)
     end)
 
     it("never puts the webhook id on screen or in the log", function()
