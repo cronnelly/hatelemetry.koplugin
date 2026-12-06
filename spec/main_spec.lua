@@ -67,6 +67,7 @@ describe("main.lua", function()
     local function run(reply, fn)
         shown, dirty, logged, scheduled, store = {}, 0, {}, {}, {}
         HATelemetry._updates_check = nil
+        HATelemetry._rechecked_at = nil
         local posts = {}
         local real_post, real_settings = HAWebhook.post, rawget(_G, "G_reader_settings")
         HAWebhook.post = function(_, snapshot)
@@ -215,7 +216,7 @@ describe("main.lua", function()
         end
     end
 
-    it("a check-in starts the plugin-update check when one is due, and later check-ins carry the result", function()
+    it("a check-in starts the plugin-update check when one is due, and its result is sent at once and with later check-ins", function()
         local ffiutil = Fakes.ffiutil()
         with_child_modules(ffiutil, function()
             run({ true, {} }, function(plugin, items, posts)
@@ -227,9 +228,11 @@ describe("main.lua", function()
                 run_scheduled()
                 assert.is_nil(HATelemetry._updates_check)
                 assert.are.equal(1, store[UPDATES_KEY].result.count)
+                assert.are.equal(2, #posts) -- the result did not wait for the next check-in
+                assert.are.equal(1, posts[2].plugin_updates)
 
                 assert.is_true(plugin:push(true))
-                assert.are.equal(1, posts[2].plugin_updates)
+                assert.are.equal(1, posts[3].plugin_updates)
                 assert.are.equal(2, posts[2].plugin_updates_checked)
                 assert.are.equal(0, posts[2].plugin_updates_failed)
                 assert.are.equal("Alpha", posts[2].plugin_update_list[1].name)
@@ -323,6 +326,93 @@ describe("main.lua", function()
                 run_scheduled()
                 assert.is_nil(HATelemetry._updates_check)
                 assert.are.equal(4, store[UPDATES_KEY].result.count)
+            end)
+        end)
+    end)
+
+    local function alpha_and_beta()
+        local list = {
+            { dirname = "alpha.koplugin", name = "Alpha", version = "1.0", owner = "someone", repo = "alpha" },
+            { dirname = "beta.koplugin", name = "Beta", version = "2.3", owner = "someone", repo = "beta" },
+        }
+        return list, Fakes.appstore(list, {
+            ["alpha.koplugin"] = { release = "v1.1", version = "1.1", ts = 1700000000 },
+            ["beta.koplugin"] = { release = "v2.3", version = "2.3", ts = 1700000000 },
+        })
+    end
+
+    it("while an update is pending, a check-in looks again without network and reports an installed update at once", function()
+        with_child_modules(Fakes.ffiutil(), function()
+            run({ true, {} }, function(plugin, _, posts)
+                local list, store_app = alpha_and_beta()
+                plugin.ui.appstore = store_app
+                assert.is_true(plugin:push(true)) -- the online check is due
+                run_scheduled()
+                assert.are.equal(1, posts[2].plugin_updates)
+                assert.are.equal(2, #store_app.lookups)
+                -- as if the online check was a while ago: a look must leave both times alone
+                local attempted, checked_at = os.time() - 100, os.time() - 90
+                store[UPDATES_KEY].attempted_at, store[UPDATES_KEY].checked_at = attempted, checked_at
+
+                list[1].version = "1.1" -- Alpha's update gets installed, KOReader restarts
+                HATelemetry._rechecked_at = nil
+                assert.is_true(plugin:push(true))
+                assert.are.equal(1, posts[3].plugin_updates) -- not known yet
+                assert.is_not_nil(HATelemetry._updates_check)
+                run_scheduled()
+                assert.are.equal(2, #store_app.lookups) -- GitHub was not asked
+                assert.are.equal(4, #posts)
+                assert.are.equal(0, posts[4].plugin_updates)
+                assert.is_nil(posts[4].plugin_update_list)
+                assert.are.equal(2, posts[4].plugin_updates_checked) -- still the online check's
+                assert.are.equal(attempted, store[UPDATES_KEY].attempted_at)
+                assert.are.equal(checked_at, store[UPDATES_KEY].checked_at)
+
+                HATelemetry._rechecked_at = nil -- nothing pending: nothing to look for
+                assert.is_true(plugin:push(true))
+                assert.is_nil(HATelemetry._updates_check)
+            end)
+        end)
+    end)
+
+    it("a look that finds nothing new sends nothing, and the next one waits", function()
+        local PluginUpdates = require("plugin_updates")
+        with_child_modules(Fakes.ffiutil(), function()
+            run({ true, {} }, function(plugin, _, posts)
+                local _, store_app = alpha_and_beta()
+                plugin.ui.appstore = store_app
+                assert.is_true(plugin:push(true))
+                run_scheduled()
+                assert.are.equal(2, #posts)
+
+                HATelemetry._rechecked_at = nil -- KOReader restarted, nothing was installed
+                assert.is_true(plugin:push(true))
+                assert.is_not_nil(HATelemetry._updates_check)
+                local lines = #logged
+                run_scheduled()
+                assert.are.equal(3, #posts)
+                assert.are.equal(lines, #logged) -- nothing saved, nothing logged
+                assert.are.equal(1, store[UPDATES_KEY].result.count)
+
+                assert.is_true(plugin:push(true)) -- a moment later: no look
+                assert.is_nil(HATelemetry._updates_check)
+                HATelemetry._rechecked_at = os.time() - PluginUpdates.RECHECK_EVERY
+                assert.is_true(plugin:push(true))
+                assert.is_not_nil(HATelemetry._updates_check)
+                assert.are.equal(2, #store_app.lookups)
+            end)
+        end)
+    end)
+
+    it("a result saved by a version that kept no answers gets no look without network", function()
+        with_child_modules(Fakes.ffiutil(), function()
+            run({ true, {} }, function(plugin)
+                local _, store_app = alpha_and_beta()
+                plugin.ui.appstore = store_app
+                store[UPDATES_KEY] = { attempted_at = os.time(), checked_at = os.time(),
+                    result = { count = 1, checked = 2, failed = 0, plugins = { { name = "Alpha" } } } }
+                assert.is_true(plugin:push(true))
+                assert.is_nil(HATelemetry._updates_check)
             end)
         end)
     end)
