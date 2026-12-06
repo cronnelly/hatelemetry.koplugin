@@ -422,6 +422,37 @@ describe("main.lua", function()
         end)
     end)
 
+    it("Home Assistant's check_plugin_updates command starts the online check, though none is due", function()
+        with_child_modules(Fakes.ffiutil(), function()
+            local reply = { true, { { type = "check_plugin_updates" } } }
+            run(reply, function(plugin, _, posts)
+                local _, store_app = alpha_and_beta()
+                plugin.ui.appstore = store_app
+                local at = os.time() - 3600
+                store[UPDATES_KEY] = { attempted_at = at, checked_at = at + 30,
+                    result = { count = 0, checked = 2, failed = 0, plugins = {} } }
+                assert.is_true(plugin:push(true))
+                assert.is_not_nil(HATelemetry._updates_check)
+                reply[2] = {} -- Home Assistant hands a command over once
+                run_scheduled()
+                assert.are.equal(2, #store_app.lookups) -- GitHub was asked
+                assert.are.equal(2, #posts)
+                assert.are.equal(1, posts[2].plugin_updates)
+                assert.is_true(store[UPDATES_KEY].attempted_at > at)
+            end)
+        end)
+    end)
+
+    it("the command without AppStore is logged and the check-in still succeeds", function()
+        with_child_modules(Fakes.ffiutil(), function()
+            run({ true, { { type = "check_plugin_updates" } } }, function(plugin)
+                assert.is_true(plugin:push(true))
+                assert.is_nil(HATelemetry._updates_check)
+                assert.is_not_nil(logged[#logged]:find("The AppStore plugin is not installed.", 1, true))
+            end)
+        end)
+    end)
+
     local DAYS_ITEM = "Plugin update check every (days)"
     local function days_item(items)
         for _, entry in ipairs(items) do

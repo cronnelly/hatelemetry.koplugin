@@ -80,6 +80,9 @@ function Commands.apply(cmd, deps)
 
     elseif cmd.type == "restart" then
         if deps.restart then pcall(deps.restart) end
+
+    elseif cmd.type == "check_plugin_updates" then
+        if deps.check_plugin_updates then pcall(deps.check_plugin_updates) end
     end
 end
 
