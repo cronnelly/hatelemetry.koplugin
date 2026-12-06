@@ -229,6 +229,12 @@ function HATelemetry:commandDeps()
         restart = function()
             UIManager:broadcastEvent(Event:new("Restart"))
         end,
+        check_plugin_updates = function()
+            local started, reason = self:checkPluginUpdates(true)
+            if not started then
+                logger.info("[HATelemetry]: plugin update check asked for by Home Assistant -", reason)
+            end
+        end,
     }
 end
 

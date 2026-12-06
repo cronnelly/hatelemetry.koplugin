@@ -27,6 +27,7 @@ local function make_deps()
         set_dark_mode = function(on) calls.dark_mode = on end,
         suspend = function() calls.suspend = true end,
         restart = function() calls.restart = true end,
+        check_plugin_updates = function() calls.check_plugin_updates = true end,
     }
     return deps, calls
 end
@@ -154,5 +155,22 @@ describe("Commands.apply", function()
         local deps, calls = make_deps()
         Commands.apply({ type = "restart" }, deps)
         assert.is_true(calls.restart)
+    end)
+
+    it("check_plugin_updates starts the plugin-update check", function()
+        local deps, calls = make_deps()
+        Commands.apply({ type = "check_plugin_updates" }, deps)
+        assert.is_true(calls.check_plugin_updates)
+        -- and a failure in it stays inside the command
+        deps.check_plugin_updates = function() error("boom") end
+        assert.has_no.errors(function() Commands.apply({ type = "check_plugin_updates" }, deps) end)
+        deps.check_plugin_updates = nil
+        assert.has_no.errors(function() Commands.apply({ type = "check_plugin_updates" }, deps) end)
+    end)
+
+    it("a command type it does not know is skipped", function()
+        local deps, calls = make_deps()
+        assert.has_no.errors(function() Commands.apply({ type = "from_a_newer_integration" }, deps) end)
+        assert.is_nil(next(calls))
     end)
 end)
