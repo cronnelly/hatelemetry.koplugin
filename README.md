@@ -9,14 +9,11 @@
 >
 > Only `snapshot.lua` differs from upstream: to install the fork over upstream's plugin, copy that file into `koreader/plugins/hatelemetry.koplugin/` and restart KOReader.
 
-[![CI](https://github.com/hudsonbrendon/hatelemetry.koplugin/actions/workflows/ci.yml/badge.svg)](https://github.com/hudsonbrendon/hatelemetry.koplugin/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/hudsonbrendon/hatelemetry.koplugin)](https://github.com/hudsonbrendon/hatelemetry.koplugin/releases)
-
 KOReader plugin that pushes reading and device **telemetry** from a Kindle (or any
 KOReader device) to **Home Assistant**, and **applies commands** sent back from Home
 Assistant — frontlight, warmth, wifi, page turns, on-screen messages and more.
 
-Companion Home Assistant integration: **[ha-koreader](https://github.com/hudsonbrendon/ha-koreader)**
+Companion Home Assistant integration: **[ha-koreader](https://github.com/cronnelly/ha-koreader)**
 — the native integration that receives this telemetry and exposes the entities/controls.
 
 ## How it works
@@ -25,7 +22,7 @@ On each check-in (sleep/wake, open/close a book, or a periodic loop) the plugin 
 snapshot and sends it to Home Assistant. There are two modes:
 
 - **Webhook (native, recommended)** — sends the snapshot to the
-  [ha-koreader](https://github.com/hudsonbrendon/ha-koreader) integration, which exposes
+  [ha-koreader](https://github.com/cronnelly/ha-koreader) integration, which exposes
   all entities **and** returns control commands in the response. Full telemetry + control.
 - **REST (legacy)** — writes sensors directly to Home Assistant's `/api/states` using a
   long-lived token. Telemetry only; no control from Home Assistant.
@@ -43,8 +40,8 @@ koreader/plugins/hatelemetry.koplugin/
 
 - **USB:** mount the device and copy to `/<device>/koreader/plugins/`.
 - **SSH:** `scp -r` the folder to `/mnt/us/koreader/plugins/` (path may vary).
-- **Release zip:** download the latest [release](https://github.com/hudsonbrendon/hatelemetry.koplugin/releases)
-  and unzip into the plugins directory.
+- **Zip:** this fork has no releases. Download [the `main` branch as a zip](https://github.com/cronnelly/hatelemetry.koplugin/archive/refs/heads/main.zip),
+  unzip it and rename the folder to `hatelemetry.koplugin`.
 
 Then restart KOReader. The plugin appears under **Tools → HA Telemetry**.
 
