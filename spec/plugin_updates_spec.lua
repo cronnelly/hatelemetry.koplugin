@@ -328,3 +328,170 @@ describe("PluginUpdates.add_to_snapshot", function()
         end
     end)
 end)
+
+describe("PluginUpdates.check without network", function()
+    local function online(list)
+        local appstore = Fakes.appstore(list, remote())
+        local result = PluginUpdates.check(appstore, 1800000000)
+        return appstore, result, PluginUpdates.remote(result.remote)
+    end
+
+    it("an online check hands back what it found for every matched plugin", function()
+        local answers = remote()
+        answers["beta.koplugin"] = { version = "2.3", ts = 0 } -- a failed lookup
+        answers["gamma.koplugin"] = { ts = 1700000500, err = "HTTP 500" } -- and one with an error
+        local result = PluginUpdates.check(Fakes.appstore(installed(), answers), 1800000000)
+        local kept = PluginUpdates.remote(result.remote)
+        assert.are.same({ remote_repo_ts = 1700000500 }, kept["gamma.koplugin"])
+        assert.are.equal("v1.1", kept["alpha.koplugin"].release_tag_name)
+        assert.are.equal(1700000000, kept["alpha.koplugin"].release_published_at)
+        assert.are.equal("2.3", kept["beta.koplugin"].remote_version)
+        assert.is_nil(kept["byhand.koplugin"])
+        assert.is_nil(kept["alpha.koplugin"].last_checked) -- only what the comparison reads
+    end)
+
+    it("gives the same count and list as the online check it follows, and asks nothing", function()
+        local list = installed()
+        local appstore, first, kept = online(list)
+        local again = PluginUpdates.check(appstore, 1800000100, kept)
+        assert.are.equal(first.count, again.count)
+        assert.are.same(first.plugins, again.plugins)
+        assert.are.equal(3, #appstore.lookups)
+        assert.is_nil(again.remote)
+    end)
+
+    it("no longer counts an update that has been installed", function()
+        local list = installed()
+        local _, _, kept = online(list)
+        list[1].version = "1.1" -- Alpha updated; a new KOReader, so a new AppStore
+        local appstore = Fakes.appstore(list, remote())
+        local again = PluginUpdates.check(appstore, 1800000100, kept)
+        assert.are.equal(1, again.count)
+        assert.are.equal("Gamma", again.plugins[1].name)
+        assert.are.equal(0, #appstore.lookups)
+    end)
+
+    it("goes by the kept answers alone: not by what AppStore has in memory, and a plugin without one is not counted", function()
+        local list = installed()
+        local _, _, kept = online(list)
+        kept["gamma.koplugin"] = nil
+        local appstore = Fakes.appstore(list, remote())
+        appstore.updates_state = { remote_info = {
+            ["beta.koplugin"] = { release_tag_name = "v9.9", release_published_at = 1 },
+            ["gamma.koplugin"] = { remote_version = "9.9" },
+        } }
+        local again = PluginUpdates.check(appstore, 1800000100, kept)
+        assert.are.equal(1, again.count)
+        assert.are.equal("Alpha", again.plugins[1].name)
+    end)
+
+    it("gives a result when the kept answers are all failed lookups", function()
+        local appstore = Fakes.appstore(installed(), remote())
+        local again = PluginUpdates.check(appstore, 1800000100, {})
+        assert.are.equal(0, again.count)
+    end)
+
+    it("makes AppStore scan the plugin folders again", function()
+        local class = { _installed_scan_cache = { generation = 3 } }
+        class.__index = class
+        local appstore = setmetatable(Fakes.appstore(installed(), remote()), class)
+        PluginUpdates.check(appstore, 1800000100, {})
+        assert.is_nil(class._installed_scan_cache)
+    end)
+end)
+
+describe("PluginUpdates.remote", function()
+    it("keeps the four answers the comparison reads, by type, and nothing else", function()
+        local kept = PluginUpdates.remote({
+            ["alpha.koplugin"] = { release_tag_name = "v1.1", release_published_at = 5, remote_version = "1.1",
+                remote_repo_ts = 6, error = "x", last_checked = 7 },
+            ["odd.koplugin"] = { release_tag_name = 11, remote_repo_ts = "soon", remote_version = ("9"):rep(300) },
+            [7] = { remote_version = "1" },
+            ["text.koplugin"] = "v1",
+        })
+        assert.are.same({ release_tag_name = "v1.1", release_published_at = 5, remote_version = "1.1",
+            remote_repo_ts = 6 }, kept["alpha.koplugin"])
+        assert.are.same({}, kept["odd.koplugin"])
+        assert.is_nil(kept[7])
+        assert.is_nil(kept["text.koplugin"])
+    end)
+
+    it("is nil for what is not a table", function()
+        assert.is_nil(PluginUpdates.remote(nil))
+        assert.is_nil(PluginUpdates.remote("x"))
+    end)
+end)
+
+describe("PluginUpdates.recheck_due", function()
+    local now = 1800000000
+    local pending = { count = 1, checked = 3, failed = 0, plugins = { { name = "Alpha" } } }
+
+    it("looks once after KOReader starts, then every RECHECK_EVERY, while something is pending", function()
+        local saved = { result = pending, remote = {} }
+        assert.is_true(PluginUpdates.recheck_due(saved, nil, now))
+        assert.is_false(PluginUpdates.recheck_due(saved, now - 60, now))
+        assert.is_true(PluginUpdates.recheck_due(saved, now - PluginUpdates.RECHECK_EVERY, now))
+        assert.is_true(PluginUpdates.recheck_due(saved, now + 60, now)) -- the clock went back
+    end)
+
+    it("does not look when nothing is pending or no answers were kept", function()
+        assert.is_false(PluginUpdates.recheck_due({ result = { count = 0, plugins = {} }, remote = {} }, nil, now))
+        assert.is_false(PluginUpdates.recheck_due({ result = pending }, nil, now))
+        assert.is_false(PluginUpdates.recheck_due({ remote = {} }, nil, now))
+        assert.is_false(PluginUpdates.recheck_due(nil, nil, now))
+    end)
+end)
+
+describe("PluginUpdates.apply", function()
+    local day = 24 * 3600
+    local now = 1800000000
+    local function alpha() return { name = "Alpha", installed = "1.0", available = "v1.1" } end
+
+    it("an online check replaces the result, its time and the kept answers", function()
+        local saved = { attempted_at = now - 5, checked_at = 1, result = { count = 0, checked = 1, failed = 0, plugins = {} } }
+        local result = { count = 1, checked = 3, failed = 0, plugins = { alpha() } }
+        assert.is_true(PluginUpdates.apply(saved, result, now, { ["alpha.koplugin"] = {} }))
+        assert.are.equal(result, saved.result)
+        assert.are.equal(now, saved.checked_at)
+        assert.is_not_nil(saved.remote["alpha.koplugin"])
+        -- the same again: saved, but nothing changed
+        assert.is_false(PluginUpdates.apply(saved, { count = 1, checked = 3, failed = 0, plugins = { alpha() } }, now + 9, {}))
+        assert.are.equal(now + 9, saved.checked_at)
+    end)
+
+    it("a look without network changes only the count and the list", function()
+        local kept = { ["alpha.koplugin"] = {} }
+        local saved = { attempted_at = now - day, checked_at = now - day + 30, remote = kept,
+            result = { count = 2, checked = 5, failed = 2, plugins = { alpha(), { name = "Gamma" } } } }
+        local looked = { count = 1, checked = 0, failed = 0, plugins = { { name = "Gamma" } } }
+        assert.is_true(PluginUpdates.apply(saved, looked, now))
+        assert.are.equal(1, saved.result.count)
+        assert.are.equal("Gamma", saved.result.plugins[1].name)
+        assert.are.equal(5, saved.result.checked)
+        assert.are.equal(2, saved.result.failed)
+        assert.are.equal(now - day + 30, saved.checked_at)
+        assert.are.equal(kept, saved.remote)
+        -- so an incomplete online check is still tried again after a day
+        assert.is_true(PluginUpdates.due(saved, now))
+        assert.is_false(PluginUpdates.apply(saved, looked, now + 9))
+    end)
+
+    it("notices a changed list with the same count", function()
+        local saved = { result = { count = 1, checked = 2, failed = 0, plugins = { alpha() } } }
+        assert.is_true(PluginUpdates.apply(saved, { count = 1, plugins = { { name = "Gamma" } } }, now))
+    end)
+end)
+
+describe("PluginUpdates.add_to_snapshot with kept answers", function()
+    it("sends the same fields as before: the kept answers stay on the reader", function()
+        local snapshot = {}
+        PluginUpdates.add_to_snapshot(snapshot, { checked_at = 1800000000,
+            remote = { ["alpha.koplugin"] = { release_tag_name = "v1.1" } },
+            result = { count = 1, checked = 4, failed = 0, plugins = { { name = "Alpha" } } } })
+        local keys = {}
+        for key in pairs(snapshot) do keys[#keys + 1] = key end
+        table.sort(keys)
+        assert.are.same({ "plugin_update_list", "plugin_updates", "plugin_updates_at",
+            "plugin_updates_checked", "plugin_updates_failed" }, keys)
+    end)
+end)

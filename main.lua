@@ -58,6 +58,7 @@ end
 function HATelemetry:init()
     self.ui.menu:registerToMainMenu(self)
     self:loadSettings()
+    HATelemetry._current = self -- KOReader makes a new one when a book opens or closes
 
     if not HATelemetry._initialized then
         HATelemetry._initialized = true
@@ -102,41 +103,60 @@ function HATelemetry:collect(reading_override)
 end
 
 --- Asks the AppStore plugin, in a child process, which installed plugins have an
--- update waiting. The result is saved and goes out with every later check-in.
--- Starts only when a check is due (weekly), unless forced. Returns started(boolean),
--- and a reason when it did not start and was forced.
+-- update waiting. The result is saved and goes out with every later check-in, and at
+-- once when it changed. Online when a check is due (weekly) or forced. Otherwise,
+-- while something is pending, without network now and then: AppStore compares what is
+-- installed with what the last online check found, so an installed update shows soon.
+-- Returns started(boolean), and a reason when it did not start and was forced.
 function HATelemetry:checkPluginUpdates(force)
     if HATelemetry._updates_check then return false, "A check is already running." end
     local appstore = self.ui and self.ui.appstore
     if not appstore then return false, "The AppStore plugin is not installed." end
     local saved = G_reader_settings:readSetting(UPDATES_KEY) or {}
     local now = os.time()
-    if not force and not PluginUpdates.due(saved, now) then return false end
-
-    -- Recorded before the child starts: a check that dies is not tried again at once.
-    saved.attempted_at = now
-    G_reader_settings:saveSetting(UPDATES_KEY, saved)
-    G_reader_settings:flush()
+    local cached -- set: look without network
+    if not force and not PluginUpdates.due(saved, now) then
+        if not PluginUpdates.recheck_due(saved, HATelemetry._rechecked_at, now) then return false end
+        cached = saved.remote
+    else
+        -- Recorded before the child starts: a check that dies is not tried again at once.
+        saved.attempted_at = now
+        G_reader_settings:saveSetting(UPDATES_KEY, saved)
+        G_reader_settings:flush()
+    end
+    HATelemetry._rechecked_at = now
 
     local deps = {
         appstore = appstore,
+        cached = cached,
         ffiutil = require("ffi/util"),
         json = require("rapidjson"),
         now = os.time,
         schedule = function(seconds, fn) UIManager:scheduleIn(seconds, fn) end,
     }
-    local handle, err = PluginUpdates.run(deps, function(result, reason)
+    local handle, err = PluginUpdates.run(deps, function(result, reason, remote)
         HATelemetry._updates_check = nil
         if not result then
             logger.info("[HATelemetry]: plugin update check failed -", reason)
             return
         end
-        saved.checked_at = os.time()
-        saved.result = result
+        local changed = PluginUpdates.apply(saved, result, os.time(), not cached and (remote or {}) or nil)
+        if cached and not changed then return end
         G_reader_settings:saveSetting(UPDATES_KEY, saved)
         G_reader_settings:flush()
-        logger.info("[HATelemetry]: plugin updates:", result.count, "pending,",
-            result.checked, "checked,", result.failed, "failed")
+        if cached then
+            logger.info("[HATelemetry]: plugin updates:", saved.result.count, "pending now (no network used)")
+        else
+            logger.info("[HATelemetry]: plugin updates:", result.count, "pending,",
+                result.checked, "checked,", result.failed, "failed")
+        end
+        -- Tell Home Assistant now. Through the plugin alive now, which may not be `self`.
+        local current = HATelemetry._current
+        local settings = changed and current and current.settings
+        if settings and (settings.enabled or settings.loop_enabled) then
+            local ok_push, push_err = pcall(current.push, current, true)
+            if not ok_push then logger.info("[HATelemetry]: check-in after the check -", push_err) end
+        end
     end)
     if not handle then
         logger.info("[HATelemetry]: plugin update check did not start -", err)
