@@ -9,9 +9,10 @@
 > - **Webhook only.** The legacy REST mode (sensors written straight into Home Assistant with a long-lived token) is removed, with its `token` setting, its *Entity prefix* menu item, `ha_client.lua` and `sensors.lua`. A `token` left in an existing `ha_config.lua` is ignored.
 > - **Test connection works in webhook mode**: it sends a real check-in and shows Home Assistant's answer. Upstream's only tested the REST mode and reported "token is not set" to webhook users.
 > - **A wrong `webhook_id` is reported as a failure.** Home Assistant answers 200 with an empty body for an id it doesn't know, which upstream counts as success.
+> - **Pending plugin updates.** Where the [AppStore plugin](https://github.com/omer-faruq/appstore.koplugin) is installed, this plugin asks it about once a week, in a background process, which installed plugins have an update waiting, and sends the count and the names with every check-in. Our fork of the integration shows them as `sensor.koreader_plugin_updates`. It uses AppStore's own update check (written against AppStore v1.15.0); if that changes, the fields are left out and check-ins go on as before.
 > - **A neutral example address in `ha_config.sample.lua`** (`homeassistant.example.com`), where upstream has its author's own server.
 >
-> To switch a reader from upstream's plugin to this fork, copy `main.lua`, `ha_webhook.lua`, `snapshot.lua` and `_meta.lua` over the old ones (keep your `ha_config.lua`), delete `ha_client.lua` and `sensors.lua`, and restart KOReader.
+> To switch a reader from upstream's plugin to this fork, copy `main.lua`, `ha_webhook.lua`, `snapshot.lua`, `plugin_updates.lua` and `_meta.lua` over the old ones (keep your `ha_config.lua`), delete `ha_client.lua` and `sensors.lua`, and restart KOReader.
 
 KOReader plugin that pushes reading and device **telemetry** from a Kindle (or any
 KOReader device) to **Home Assistant**, and **applies commands** sent back from Home
@@ -66,7 +67,25 @@ KOReader reads `ha_config.lua` when it starts: restart it after a change.
 - **Test connection** — send a real check-in now and show the result: success, or the reason
   (no network, a setting missing in `ha_config.lua`, Home Assistant's error, or a `webhook_id`
   it doesn't know). Commands waiting in Home Assistant are applied, as on any check-in.
+- **Check plugin updates** — ask the AppStore plugin now which installed plugins have an
+  update waiting (it shows the last count). Greyed out without AppStore. See below.
 - **Show current snapshot** — preview the data that would be sent.
+
+### Plugin updates
+
+With the [AppStore plugin](https://github.com/omer-faruq/appstore.koplugin) installed, a
+check-in starts a check when the last one is a week old (a day old, if it failed or GitHub
+left some plugins unanswered). The check runs AppStore's own update check in a background
+process, so nothing appears on screen and the reader stays usable; the result is saved and
+sent with every check-in from then on.
+
+- Only plugins AppStore has **matched with a repository** are checked. One copied onto the
+  reader by hand is not, until you match it in AppStore (*Updates* → *Match with repo*).
+- The count is AppStore's: a release you told AppStore to ignore is not counted.
+- Without a GitHub token in AppStore, GitHub answers 60 requests an hour per network; a
+  check uses 1 to 3 per plugin. Plugins it could not ask about are reported as failed, not
+  as up to date.
+- A check still running when the reader goes to sleep is stopped and tried again a day later.
 
 ## Telemetry sent
 
@@ -101,6 +120,9 @@ KOReader reads `ha_config.lua` when it starts: restart it after a change.
 | `koreader_version` | KOReader revision | device `sw_version` |
 | `frontlight` | Frontlight level, in the device's own scale (0–24 on a Kindle, 0–100 on a Kobo) | `sensor.koreader_frontlight` / `number.koreader_frontlight` |
 | `frontlight_max` | Top of that scale | sizes the `number.koreader_frontlight` slider ([cronnelly/ha-koreader](https://github.com/cronnelly/ha-koreader)) |
+| `plugin_updates` | Installed plugins with an update waiting, by the AppStore plugin (absent without it, and until the first check) | `sensor.koreader_plugin_updates` ([cronnelly/ha-koreader](https://github.com/cronnelly/ha-koreader)) |
+| `plugin_update_list` | Those plugins: `name`, and `installed` / `available` version where known (20 at most; absent when none) | attribute `plugins` |
+| `plugin_updates_checked`, `plugin_updates_failed`, `plugin_updates_at` | Plugins asked about, lookups GitHub did not answer, time of the check | attributes `checked`, `failed`, `checked_at` |
 | `frontlight_on` | Frontlight on/off | `binary_sensor.koreader_frontlight_on` |
 | `warmth` | Frontlight warmth | `sensor.koreader_warmth` / `number.koreader_warmth` |
 | `last_seen` | Snapshot timestamp | attribute |
