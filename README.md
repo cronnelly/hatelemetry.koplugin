@@ -4,6 +4,11 @@
 
 # HA Telemetry — KOReader plugin
 
+> **This is a fork** of [hudsonbrendon/hatelemetry.koplugin](https://github.com/hudsonbrendon/hatelemetry.koplugin). It adds, on top of upstream `main` (v0.4.0):
+> - **`frontlight_max` in every check-in**: the top of the device's frontlight scale (24 or 25 on a Kindle, 100 on a Kobo), so Home Assistant can end its frontlight slider there. Used by our fork of the integration, [cronnelly/ha-koreader](https://github.com/cronnelly/ha-koreader); upstream's integration ignores the field.
+>
+> Only `snapshot.lua` differs from upstream: to install the fork over upstream's plugin, copy that file into `koreader/plugins/hatelemetry.koplugin/` and restart KOReader.
+
 [![CI](https://github.com/hudsonbrendon/hatelemetry.koplugin/actions/workflows/ci.yml/badge.svg)](https://github.com/hudsonbrendon/hatelemetry.koplugin/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/hudsonbrendon/hatelemetry.koplugin)](https://github.com/hudsonbrendon/hatelemetry.koplugin/releases)
 
