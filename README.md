@@ -10,6 +10,7 @@
 > - **Test connection works in webhook mode**: it sends a real check-in and shows Home Assistant's answer. Upstream's only tested the REST mode and reported "token is not set" to webhook users.
 > - **A wrong `webhook_id` is reported as a failure.** Home Assistant answers 200 with an empty body for an id it doesn't know, which upstream counts as success.
 > - **Pending plugin updates.** Where the [AppStore plugin](https://github.com/omer-faruq/appstore.koplugin) is installed, this plugin asks it about once a week, in a background process, which installed plugins have an update waiting, and sends the count and the names with every check-in. Our fork of the integration shows them as `sensor.koreader_plugin_updates`. It uses AppStore's own update check (written against AppStore v1.15.0); if that changes, the fields are left out and check-ins go on as before.
+> - **Its own releases, from v0.5.0.** Upstream's last release is v0.4.0; this fork's version numbers go on from there by themselves.
 > - **A neutral example address in `ha_config.sample.lua`** (`homeassistant.example.com`), where upstream has its author's own server.
 >
 > To switch a reader from upstream's plugin to this fork, copy `main.lua`, `ha_webhook.lua`, `snapshot.lua`, `plugin_updates.lua` and `_meta.lua` over the old ones (keep your `ha_config.lua`), delete `ha_client.lua` and `sensors.lua`, and restart KOReader.
@@ -41,8 +42,8 @@ koreader/plugins/hatelemetry.koplugin/
 
 - **USB:** mount the device and copy to `/<device>/koreader/plugins/`.
 - **SSH:** `scp -r` the folder to `/mnt/us/koreader/plugins/` (path may vary).
-- **Zip:** this fork has no releases. Download [the `main` branch as a zip](https://github.com/cronnelly/hatelemetry.koplugin/archive/refs/heads/main.zip),
-  unzip it and rename the folder to `hatelemetry.koplugin`.
+- **Zip:** download `hatelemetry.koplugin-vX.Y.Z.zip` from the [latest release](https://github.com/cronnelly/hatelemetry.koplugin/releases/latest)
+  and unzip it into the plugins folder.
 
 Then restart KOReader. The plugin appears under **Tools → HA Telemetry**.
 
@@ -157,5 +158,7 @@ brew install luarocks && luarocks install busted
 busted
 ```
 
-CI runs the suite on every push/PR. Tagging `vX.Y.Z` builds a plugin zip and publishes a
-GitHub release automatically.
+CI runs the suite on every push/PR, and can be started by hand from the Actions tab (on
+this fork GitHub doesn't start workflows on pushes). Tagging `vX.Y.Z` builds a plugin zip
+and publishes a GitHub release where workflows run on pushes; here the release is made
+by hand with the same zip.
