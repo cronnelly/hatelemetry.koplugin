@@ -40,6 +40,7 @@ HATelemetry.default_settings = {
     loop_enabled = false,
     interval = 300,   -- periodic push interval (s) while awake
     resume_delay = 8, -- wait after wake for WiFi (s)
+    updates_check_days = 3, -- online plugin-update check, where AppStore is installed
 }
 
 function HATelemetry:loadSettings()
@@ -48,6 +49,13 @@ function HATelemetry:loadSettings()
     for k, default in pairs(self.default_settings) do
         self.settings[k] = (saved[k] ~= nil) and saved[k] or default
     end
+end
+
+--- Days between online plugin-update checks: 1 to 30, the default for anything else.
+function HATelemetry:updatesCheckDays()
+    local days = tonumber(self.settings.updates_check_days)
+    if not days or days < 1 or days > 30 then return self.default_settings.updates_check_days end
+    return math.floor(days)
 end
 
 function HATelemetry:saveSettings()
@@ -104,8 +112,9 @@ end
 
 --- Asks the AppStore plugin, in a child process, which installed plugins have an
 -- update waiting. The result is saved and goes out with every later check-in, and at
--- once when it changed. Online when a check is due (weekly) or forced. Otherwise,
--- while something is pending, without network now and then: AppStore compares what is
+-- once when it changed. Online when a check is due (every few days, set in the menu)
+-- or forced. Otherwise, while something is pending, without network now and then:
+-- AppStore compares what is
 -- installed with what the last online check found, so an installed update shows soon.
 -- Returns started(boolean), and a reason when it did not start and was forced.
 function HATelemetry:checkPluginUpdates(force)
@@ -115,7 +124,7 @@ function HATelemetry:checkPluginUpdates(force)
     local saved = G_reader_settings:readSetting(UPDATES_KEY) or {}
     local now = os.time()
     local cached -- set: look without network
-    if not force and not PluginUpdates.due(saved, now) then
+    if not force and not PluginUpdates.due(saved, now, self:updatesCheckDays() * 24 * 3600) then
         if not PluginUpdates.recheck_due(saved, HATelemetry._rechecked_at, now) then return false end
         cached = saved.remote
     else
@@ -405,6 +414,38 @@ function HATelemetry:addToMainMenu(menu_items)
                     .. " Assistant with the next check-in after it finishes."
                     or tostring(reason),
             })
+        end,
+    })
+
+    table.insert(sub, {
+        text_func = function()
+            return string.format("Plugin update check every (days): %d", self:updatesCheckDays())
+        end,
+        enabled_func = function() return self.ui ~= nil and self.ui.appstore ~= nil end,
+        keep_menu_open = true,
+        callback = function(touchmenu_instance)
+            local dialog
+            dialog = InputDialog:new{
+                title = "Check plugin updates online every (days, 1 to 30)",
+                input = tostring(self:updatesCheckDays()),
+                input_type = "number",
+                buttons = {{
+                    { text = _("Cancel"), id = "close",
+                      callback = function() UIManager:close(dialog) end },
+                    { text = _("Set"), is_enter_default = true,
+                      callback = function()
+                          local v = tonumber(dialog:getInputText())
+                          if v and v >= 1 and v <= 30 then
+                              self.settings.updates_check_days = math.floor(v)
+                              self:saveSettings()
+                              touchmenu_instance:updateItems()
+                          end
+                          UIManager:close(dialog)
+                      end },
+                }},
+            }
+            UIManager:show(dialog)
+            dialog:onShowKeyboard()
         end,
     })
 

@@ -11,7 +11,7 @@
 -- and a missing or renamed method means "no result", never an error.
 local PluginUpdates = {}
 
-PluginUpdates.CHECK_EVERY = 7 * 24 * 3600
+PluginUpdates.CHECK_EVERY = 3 * 24 * 3600 -- unless the caller says otherwise
 PluginUpdates.RETRY_AFTER = 24 * 3600 -- after a check that failed or was incomplete
 PluginUpdates.TIMEOUT = 300           -- a child still running after this is killed
 PluginUpdates.POLL = 2
@@ -216,15 +216,16 @@ function PluginUpdates.stop(deps, handle, reason)
     deps.ffiutil.terminateSubProcess(handle.pid)
 end
 
---- Whether to check now. saved = { attempted_at, checked_at, result }.
-function PluginUpdates.due(saved, now)
+--- Whether to check now. saved = { attempted_at, checked_at, result }; `every` is the
+-- time between complete checks in seconds (CHECK_EVERY when not given).
+function PluginUpdates.due(saved, now, every)
     if type(saved) ~= "table" then return true end
     local attempted = tonumber(saved.attempted_at)
     if not attempted or now < attempted then return true end -- never, or the clock went back
     local checked_at = tonumber(saved.checked_at)
     local complete = checked_at ~= nil and checked_at >= attempted
         and type(saved.result) == "table" and saved.result.failed == 0
-    return now - attempted >= (complete and PluginUpdates.CHECK_EVERY or PluginUpdates.RETRY_AFTER)
+    return now - attempted >= (complete and (every or PluginUpdates.CHECK_EVERY) or PluginUpdates.RETRY_AFTER)
 end
 
 --- Whether to look again without network: something is pending, the last online
