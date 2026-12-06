@@ -1,7 +1,7 @@
 -- Copie este arquivo para ha_config.lua e preencha.
 -- ha_config.lua é gitignored, então seu token/segredo nunca é commitado.
 return {
-    host = "homeassistant.99lab.online",
+    host = "homeassistant.example.com",  -- your Home Assistant's address, without https://
     port = 443,
     https = true,  -- true se o HA usa HTTPS; recomendado fora da LAN confiável
 
