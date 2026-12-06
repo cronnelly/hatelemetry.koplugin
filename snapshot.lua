@@ -39,6 +39,9 @@ function Snapshot.collect(deps)
     if device:hasFrontlight() then
         local ok, level = pcall(function() return powerd:frontlightIntensity() end)
         if ok then s.frontlight = level end
+        -- The level is in the device's own scale (0-24 on a Kindle, 0-100 on a
+        -- Kobo): HA needs its top to size the slider.
+        if type(powerd.fl_max) == "number" then s.frontlight_max = powerd.fl_max end
     end
 
     -- Network

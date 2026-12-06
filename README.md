@@ -96,7 +96,8 @@ the plugin falls back to REST with `token`.
 | `highlights_count` | Highlights only | `sensor.koreader_highlights` |
 | `notes_count` | Notes only | `sensor.koreader_notes` |
 | `koreader_version` | KOReader revision | device `sw_version` |
-| `frontlight` | Frontlight level (%) | `sensor.koreader_frontlight` / `number.koreader_frontlight` |
+| `frontlight` | Frontlight level, in the device's own scale (0–24 on a Kindle, 0–100 on a Kobo) | `sensor.koreader_frontlight` / `number.koreader_frontlight` |
+| `frontlight_max` | Top of that scale | sizes the `number.koreader_frontlight` slider ([cronnelly/ha-koreader](https://github.com/cronnelly/ha-koreader)) |
 | `frontlight_on` | Frontlight on/off | `binary_sensor.koreader_frontlight_on` |
 | `warmth` | Frontlight warmth | `sensor.koreader_warmth` / `number.koreader_warmth` |
 | `last_seen` | Snapshot timestamp | attribute |

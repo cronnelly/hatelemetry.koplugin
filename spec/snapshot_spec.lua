@@ -18,6 +18,7 @@ local function fake_powerd(opts)
         frontlightIntensity = function() return opts.frontlight or 10 end,
         isFrontlightOn = function() return opts.frontlight_on ~= false end,
         frontlightWarmth = function() return opts.warmth or 0 end,
+        fl_max = opts.fl_max,
     }
 end
 
@@ -213,6 +214,34 @@ describe("Snapshot.collect", function()
         }
         assert.are.equal(2, s.highlights_count)
         assert.are.equal(2, s.notes_count)
+    end)
+
+    it("reports the top of the frontlight scale, so HA can size its slider", function()
+        local s = Snapshot.collect{
+            device = fake_device{ has_frontlight = true },
+            powerd = fake_powerd{ frontlight = 12, fl_max = 24 },
+            network = fake_network(true), ui = { document = nil },
+            now = function() return "T" end,
+        }
+        assert.are.equal(12, s.frontlight)
+        assert.are.equal(24, s.frontlight_max)
+    end)
+
+    it("leaves frontlight_max out when the device doesn't say or has no frontlight", function()
+        local unknown = Snapshot.collect{
+            device = fake_device{ has_frontlight = true },
+            powerd = fake_powerd{ fl_max = "24" },
+            network = fake_network(true), ui = { document = nil },
+            now = function() return "T" end,
+        }
+        assert.is_nil(unknown.frontlight_max)
+        local no_light = Snapshot.collect{
+            device = fake_device{ has_frontlight = false },
+            powerd = fake_powerd{ fl_max = 24 },
+            network = fake_network(true), ui = { document = nil },
+            now = function() return "T" end,
+        }
+        assert.is_nil(no_light.frontlight_max)
     end)
 
     it("reporta frontlight_on quando o dispositivo tem frontlight", function()
