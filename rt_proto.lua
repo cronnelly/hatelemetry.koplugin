@@ -57,16 +57,19 @@ end
 
 --- Reads what has arrived of a long poll's reply. Returns its status (nil until the
 -- headers are complete), whether nothing more needs reading, whether it is a long
--- poll's answer at all, whether it rings, and the reason if it says to stop.
+-- poll's answer at all, whether it rings, the reason if it says to stop, and whether
+-- it is empty: Home Assistant answers 200 with nothing for a webhook it doesn't have,
+-- which is what it does while it starts.
 -- The answer is one small flat object, so no JSON or chunk decoding is needed.
 function Proto.poll_reply(raw)
     local head_end = raw:find("\r\n\r\n", 1, true)
     local status = head_end and tonumber(raw:match("^HTTP/%d%.%d (%d%d%d)"))
-    if not status then return nil, false, false, false, nil end
+    if not status then return nil, false, false, false, nil, false end
     local body = raw:sub(head_end + 4)
-    local done = status ~= 200 or body:find("}", 1, true) ~= nil
+    local empty = raw:sub(1, head_end + 1):lower():find("\r\ncontent%-length:%s*0\r\n") ~= nil
+    local done = status ~= 200 or empty or body:find("}", 1, true) ~= nil
     return status, done, body:find('"ring"', 1, true) ~= nil,
-        body:find('"ring"%s*:%s*true') ~= nil, body:match('"bye"%s*:%s*"(%a+)"')
+        body:find('"ring"%s*:%s*true') ~= nil, body:match('"bye"%s*:%s*"(%a+)"'), empty
 end
 
 --- The ladder the helper stands on: the stream first, long polls second, and below

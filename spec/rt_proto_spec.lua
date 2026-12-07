@@ -137,30 +137,37 @@ describe("Proto.poll_reply", function()
     local function reply(raw) return { Proto.poll_reply(raw) } end
 
     it("waits for the headers, then for the end of the answer", function()
-        assert.are.same({ nil, false, false, false, nil }, reply(""))
-        assert.are.same({ nil, false, false, false, nil }, reply(HEAD))
-        assert.are.same({ 200, false, false, false, nil }, reply(HEAD .. "\r\n"))
-        assert.are.same({ 200, false, true, false, nil }, reply(HEAD .. "\r\n{\"ring\": tr"))
+        assert.are.same({ nil, false, false, false, nil, false }, reply(""))
+        assert.are.same({ nil, false, false, false, nil, false }, reply(HEAD))
+        assert.are.same({ 200, false, false, false, nil, false }, reply(HEAD .. "\r\n"))
+        assert.are.same({ 200, false, true, false, nil, false }, reply(HEAD .. "\r\n{\"ring\": tr"))
+    end)
+
+    it("knows the empty answer Home Assistant gives while it starts", function()
+        assert.are.same({ 200, true, false, false, nil, true },
+            reply("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nDate: x\r\n\r\n"))
+        assert.are.same({ 200, false, false, false, nil, false },
+            reply("HTTP/1.1 200 OK\r\nContent-Length: 05\r\n\r\n"))
     end)
 
     it("reads a ring, no ring and a reason to stop", function()
-        assert.are.same({ 200, true, true, true, nil }, reply(HEAD .. "\r\n{\"ring\": true}"))
-        assert.are.same({ 200, true, true, false, nil }, reply(HEAD .. "\r\n{\"ring\":false}"))
-        assert.are.same({ 200, true, true, false, "off" },
+        assert.are.same({ 200, true, true, true, nil, false }, reply(HEAD .. "\r\n{\"ring\": true}"))
+        assert.are.same({ 200, true, true, false, nil, false }, reply(HEAD .. "\r\n{\"ring\":false}"))
+        assert.are.same({ 200, true, true, false, "off", false },
             reply(HEAD .. "\r\n{\"ring\": false, \"bye\": \"off\"}"))
     end)
 
     it("reads an answer that comes in a chunk", function()
-        assert.are.same({ 200, true, true, true, nil },
+        assert.are.same({ 200, true, true, true, nil, false },
             reply(HEAD .. "Transfer-Encoding: chunked\r\n\r\ne\r\n{\"ring\": true}\r\n0\r\n\r\n"))
     end)
 
     it("is done at the headers of a refusal, and knows what is no answer", function()
-        assert.are.same({ 403, true, false, false, nil }, reply("HTTP/1.1 403 Forbidden\r\n\r\n"))
-        assert.are.same({ 503, true, false, false, nil },
+        assert.are.same({ 403, true, false, false, nil, false }, reply("HTTP/1.1 403 Forbidden\r\n\r\n"))
+        assert.are.same({ 503, true, false, false, nil, false },
             reply("HTTP/1.1 503 Backend fetch failed\r\nContent-Type: text/html\r\n\r\n<html>"))
         -- What Home Assistant says to a check-in with nothing in it: not a long poll.
-        assert.are.same({ 200, true, false, false, nil }, reply(HEAD .. "\r\n{\"commands\": []}"))
+        assert.are.same({ 200, true, false, false, nil, false }, reply(HEAD .. "\r\n{\"commands\": []}"))
     end)
 end)
 

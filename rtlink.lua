@@ -117,9 +117,11 @@ local function hold()
             if kind == "head" then
                 if ev[2] == 403 then
                     outcome = "off"
-                elseif ev[2] >= 500 then
+                elseif ev[2] >= 500 or (ev[2] == 200 and not ev[3]) then
+                    -- 200 and no stream: Home Assistant doesn't have the webhook, as
+                    -- while it starts. A path that carries no stream doesn't answer so.
                     outcome = "later"
-                elseif ev[2] ~= 200 or not ev[3] then
+                elseif ev[2] ~= 200 then
                     outcome, why = "absent", "status " .. ev[2]
                 end
             elseif kind == "ok" then
@@ -160,18 +162,18 @@ local function poll()
     local conn, err = send(Proto.poll_request(cfg, wait))
     if not conn then return "network", err end
     conn:settimeout(wait + 15)
-    local raw, status, done, answer, rings, bye = "", nil, false, false, false, nil
+    local raw, status, done, answer, rings, bye, empty = "", nil, false, false, false, nil, false
     while not done do
         local byte
         byte, err = conn:receive(1)
         if not byte then break end
         raw = raw .. byte
-        status, done, answer, rings, bye = Proto.poll_reply(raw)
+        status, done, answer, rings, bye, empty = Proto.poll_reply(raw)
     end
     conn:close()
     if not done then return status and "cut" or "network", err end
     if status == 403 then return "off" end
-    if status >= 500 then return "later" end
+    if status >= 500 or empty then return "later" end
     if status ~= 200 or not answer then return "absent", "status " .. status end
     hold_as("long_poll")
     say("long poll open")
