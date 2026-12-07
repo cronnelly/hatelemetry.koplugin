@@ -14,7 +14,7 @@ Proto.HEARTBEAT = 50
 Proto.MAX_AGE = 590
 -- Check-ins started by a ring: at least this far apart, and no more than BURST in WINDOW.
 Proto.MIN_GAP = 2
-Proto.BURST = 20
+Proto.BURST = 60 -- a page-turn button used for reading stays well under this
 Proto.WINDOW = 600
 
 --- What a check-in's reply offers, made safe: { heartbeat = seconds }, or nil for none.

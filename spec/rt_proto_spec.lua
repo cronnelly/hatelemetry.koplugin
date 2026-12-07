@@ -153,11 +153,13 @@ describe("Proto.next_allowed", function()
         assert.are.equal(1005, Proto.next_allowed({ 1000 }, 1005))
     end)
 
-    it("holds the twenty-first in ten minutes until the first is ten minutes old", function()
+    it("holds the one past the limit until the first is ten minutes old", function()
         local times = {}
-        for i = 1, 20 do times[i] = 1000 + 10 * i end -- 1010 … 1200
-        assert.are.equal(1610, Proto.next_allowed(times, 1300))
-        assert.are.equal(20, #times)
+        for i = 1, Proto.BURST do times[i] = 1000 + 3 * i end -- 1003 …
+        assert.are.equal(1603, Proto.next_allowed(times, 1300))
+        assert.are.equal(Proto.BURST, #times)
+        table.remove(times)
+        assert.are.equal(1300, Proto.next_allowed(times, 1300))
     end)
 
     it("forgets check-ins older than the window", function()
