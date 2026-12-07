@@ -1,0 +1,163 @@
+-- The realtime link's rules, with no KOReader and no network in them, so they can be
+-- tested anywhere. Used by the plugin (main.lua, realtime.lua) and by the helper
+-- process that holds the connection (rtlink.lua).
+local Proto = {}
+
+-- The helper wakes KOReader by writing one input record with this key code, which
+-- KOReader maps to nothing, into this named pipe.
+Proto.RING_CODE = 20131
+Proto.FIFO = "/tmp/hatelemetry.ring"
+
+Proto.HEARTBEAT = 50
+-- Proxies end a response after a while (Varnish's default: 600 s). The helper opens a
+-- new stream by itself once the next heartbeat would land past this.
+Proto.MAX_AGE = 590
+-- Check-ins started by a ring: at least this far apart, and no more than BURST in WINDOW.
+Proto.MIN_GAP = 2
+Proto.BURST = 20
+Proto.WINDOW = 600
+
+--- What a check-in's reply offers, made safe: { heartbeat = seconds }, or nil for none.
+function Proto.offer(raw)
+    if type(raw) ~= "table" then return nil end
+    local heartbeat = tonumber(raw.heartbeat)
+    if not heartbeat or heartbeat ~= heartbeat then heartbeat = Proto.HEARTBEAT end
+    return { heartbeat = math.floor(math.max(15, math.min(540, heartbeat))) }
+end
+
+--- The request that opens the stream.
+function Proto.request(cfg, heartbeat)
+    return string.format(
+        "GET /api/webhook/%s?hb=%d HTTP/1.1\r\nHost: %s\r\nAccept: text/event-stream\r\n"
+        .. "User-Agent: hatelemetry.koplugin\r\n\r\n",
+        cfg.webhook_id, heartbeat, cfg.host)
+end
+
+--- Seconds to wait before the nth try in a row (1, 2, …): 5 s doubling to 5 minutes.
+function Proto.backoff(n)
+    return math.min(300, 5 * 2 ^ math.min(n - 1, 10))
+end
+
+--- True once a stream this old must be replaced, before a proxy cuts it.
+function Proto.must_renew(age, heartbeat)
+    return age + heartbeat >= Proto.MAX_AGE
+end
+
+--- When the next check-in for a ring may run. `times` holds the earlier ones, oldest
+-- first, and loses those older than the window.
+function Proto.next_allowed(times, now)
+    while times[1] and times[1] <= now - Proto.WINDOW do table.remove(times, 1) end
+    local at = now
+    if times[#times] then at = math.max(at, times[#times] + Proto.MIN_GAP) end
+    if #times >= Proto.BURST then
+        at = math.max(at, times[#times - Proto.BURST + 1] + Proto.WINDOW)
+    end
+    return at
+end
+
+--- A parser for the reply to Proto.request. Give :feed() the bytes as they arrive, in
+-- pieces of any size; it returns the events they complete, in order:
+--   { "head", status, is_stream }   the reply's status and whether it is a stream
+--   { "ok" } { "hb" } { "ring" }    first line, heartbeat, "commands are waiting"
+--   { "bye", reason }               Home Assistant ends the stream on purpose
+--   { "end" }                       the reply is over
+--   { "error", why }                not something we understand: give up on it
+function Proto.parser()
+    local self = { buf = "", text = "", phase = "head", chunked = false }
+    local events
+
+    local function emit(...) events[#events + 1] = { ... } end
+
+    local function lines()
+        while true do
+            local stop = self.text:find("\n", 1, true)
+            if not stop then return end
+            local line = self.text:sub(1, stop - 1):gsub("\r$", "")
+            self.text = self.text:sub(stop + 1)
+            if line == "" then
+                if self.event == "ring" then
+                    emit("ring")
+                elseif self.event == "bye" then
+                    emit("bye", self.data or "")
+                end
+                self.event, self.data = nil, nil
+            elseif line == ": ok" then
+                emit("ok")
+            elseif line:sub(1, 1) == ":" then
+                emit("hb")
+            elseif line:sub(1, 7) == "event: " then
+                self.event = line:sub(8)
+            elseif line:sub(1, 6) == "data: " then
+                self.data = line:sub(7)
+            end
+        end
+    end
+
+    local function head()
+        local stop = self.buf:find("\r\n\r\n", 1, true)
+        if not stop then return false end
+        local block = self.buf:sub(1, stop + 1):lower()
+        self.buf = self.buf:sub(stop + 4)
+        local status = tonumber(block:match("^http/%d%.%d (%d%d%d)"))
+        if not status then
+            emit("error", "not HTTP")
+            self.phase = "dead"
+            return false
+        end
+        self.chunked = block:find("\r\ntransfer%-encoding:[^\r]*chunked") ~= nil
+        emit("head", status, block:find("\r\ncontent%-type: *text/event%-stream") ~= nil)
+        self.phase = "body"
+        return true
+    end
+
+    -- One step of a chunked body; false when it needs more bytes.
+    local function chunk()
+        if not self.need then
+            local stop = self.buf:find("\r\n", 1, true)
+            if not stop then return false end
+            local size = tonumber(self.buf:sub(1, stop - 1):match("^%s*(%x+)") or "", 16)
+            self.buf = self.buf:sub(stop + 2)
+            if not size or size == 0 then
+                -- Said after the lines that came before it.
+                self.last = size and { "end" } or { "error", "bad chunk" }
+                self.phase = "dead"
+                return false
+            end
+            self.need = size
+        end
+        if #self.buf < self.need + 2 then return false end
+        self.text = self.text .. self.buf:sub(1, self.need)
+        self.buf = self.buf:sub(self.need + 3)
+        self.need = nil
+        return true
+    end
+
+    function self:feed(bytes)
+        events = {}
+        if self.phase == "dead" then return events end
+        self.buf = self.buf .. bytes
+        if self.phase == "head" and not head() then
+            if self.phase == "head" and #self.buf > 16384 then
+                emit("error", "no end to the headers")
+                self.phase = "dead"
+            end
+            return events
+        end
+        if self.chunked then
+            while self.phase == "body" and chunk() do end
+        else
+            self.text, self.buf = self.text .. self.buf, ""
+        end
+        lines()
+        if self.last then events[#events + 1] = self.last end
+        if self.phase == "body" and #self.buf + #self.text > 65536 then
+            emit("error", "a line without an end")
+            self.phase = "dead"
+        end
+        return events
+    end
+
+    return self
+end
+
+return Proto

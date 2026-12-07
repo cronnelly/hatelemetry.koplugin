@@ -97,3 +97,16 @@ describe("HAWebhook.validate", function()
         assert.is_false((HAWebhook.validate(nil)))
     end)
 end)
+
+describe("HAWebhook.parse_commands, third result", function()
+    it("is the reply's realtime offer, as it came", function()
+        local offer = { heartbeat = 50 }
+        local _, _, got = HAWebhook.parse_commands("{}", function()
+            return { commands = {}, realtime = offer }
+        end)
+        assert.are.equal(offer, got)
+        local _, _, none = HAWebhook.parse_commands("{}", function() return { commands = {} } end)
+        assert.is_nil(none)
+    end)
+end)
+

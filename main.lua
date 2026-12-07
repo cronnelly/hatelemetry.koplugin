@@ -17,6 +17,8 @@ local Snapshot = require("snapshot")
 local HAWebhook = require("ha_webhook")
 local Commands = require("commands")
 local PluginUpdates = require("plugin_updates")
+local RtProto = require("rt_proto")
+local Realtime = require("realtime")
 
 -- Where the last plugin-update check is kept: { attempted_at, checked_at, result }.
 local UPDATES_KEY = "hatelemetry_plugin_updates"
@@ -261,11 +263,14 @@ function HATelemetry:push(reading)
     end
     self._offline_logged = false
 
-    local ok_post, commands, err = HAWebhook.post(ha_config, self:collect(reading))
+    local ok_post, commands, err, _, offer = HAWebhook.post(ha_config, self:collect(reading))
     if not ok_post then
         logger.info("[HATelemetry]: webhook falhou -", err)
         return false, err
     end
+    HATelemetry._last_ok = os.time()
+    -- Not on the way to sleep: that check-in's reply offers the link too.
+    if reading ~= false then self:realtimeLink(offer) end
     if commands and #commands > 0 then
         Commands.apply_all(commands, self:commandDeps())
     elseif reading ~= false then
@@ -277,6 +282,49 @@ function HATelemetry:push(reading)
         end
     end
     return true, nil
+end
+
+-- Realtime link ------------------------------------------------------------
+-- Home Assistant may offer, in a check-in's reply, a connection the reader holds open
+-- and over which it "rings" when commands are waiting; the reader then checks in at
+-- once. Switched on and off in Home Assistant, per reader. See realtime.lua.
+
+--- After a check-in: holds the link if the reply offered it, drops it otherwise.
+-- Guarded: this must never fail a check-in.
+function HATelemetry:realtimeLink(offer)
+    local ok, err = pcall(function()
+        offer = RtProto.offer(offer)
+        if not (offer and self.settings.enabled and not HATelemetry._asleep
+                and Realtime.supported()) then
+            return Realtime.stop()
+        end
+        local _, why = Realtime.hold(offer.heartbeat, self.path or "plugins/hatelemetry.koplugin",
+            HATelemetry.onRing, os.time())
+        if why then logger.info("[HATelemetry]: realtime link -", why) end
+    end)
+    if not ok then logger.info("[HATelemetry]: realtime link -", err) end
+end
+
+--- Home Assistant rang. Called from KOReader's input loop, so it only sets a time:
+-- at once, or later when rings come faster than check-ins may. Never dropped: Home
+-- Assistant rings once for the commands that wait.
+function HATelemetry.onRing()
+    local self = HATelemetry._current
+    if not self or not self.settings.enabled or HATelemetry._asleep then return end
+    if HATelemetry._ring_waiting then return end
+    HATelemetry._ring_waiting = true
+    HATelemetry._ring_times = HATelemetry._ring_times or {}
+    local now = os.time()
+    UIManager:scheduleIn(RtProto.next_allowed(HATelemetry._ring_times, now) - now,
+        HATelemetry.ringCheckIn)
+end
+
+function HATelemetry.ringCheckIn()
+    HATelemetry._ring_waiting = false
+    local self = HATelemetry._current
+    if not self or not self.settings.enabled or HATelemetry._asleep then return end
+    table.insert(HATelemetry._ring_times, os.time())
+    self:push(true)
 end
 
 --- Periodic push loop that reschedules itself while awake.
@@ -299,6 +347,8 @@ function HATelemetry:onCloseDocument()
 end
 
 function HATelemetry:onSuspend()
+    HATelemetry._asleep = true
+    Realtime.stop() -- before the check-in below, whose reply would offer it again
     local check = HATelemetry._updates_check
     if check then -- its network goes away with the reader's
         PluginUpdates.stop(check.deps, check.handle, "the reader went to sleep")
@@ -313,6 +363,7 @@ function HATelemetry:onSuspend()
 end
 
 function HATelemetry:onResume()
+    HATelemetry._asleep = false
     if self.settings.loop_enabled then
         self:pushLoop(true)
     end
@@ -320,6 +371,19 @@ function HATelemetry:onResume()
         -- wait for WiFi to reconnect, then push "on"
         UIManager:scheduleIn(self.settings.resume_delay, self.push, self, true)
     end
+end
+
+--- The network is up (at start, or some time after a wake): check in now, which also
+-- brings the realtime link back, and don't wait for the timer.
+function HATelemetry:onNetworkConnected()
+    if not self.settings.enabled or HATelemetry._asleep then return end
+    if os.time() - (HATelemetry._last_ok or 0) < 10 then return end -- one just went through
+    UIManager:unschedule(self.push)
+    UIManager:scheduleIn(1, self.push, self, true)
+end
+
+function HATelemetry:onNetworkDisconnected()
+    Realtime.stop()
 end
 
 function HATelemetry:addToMainMenu(menu_items)
@@ -335,6 +399,7 @@ function HATelemetry:addToMainMenu(menu_items)
                 UIManager:unschedule(self.pushLoop)
             end
             self:saveSettings()
+            if not self.settings.enabled then Realtime.stop() end
             self:push(self.settings.enabled and true or false)
         end,
     })
