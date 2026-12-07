@@ -13,7 +13,11 @@ describe("main.lua", function()
     local UIManager = {
         show = function(_, widget) shown[#shown + 1] = widget end,
         close = function() end,
-        scheduleIn = function(_, seconds, fn) scheduled[#scheduled + 1] = { seconds = seconds, fn = fn } end,
+        scheduleIn = function(_, seconds, fn, ...)
+            local args = { ... }
+            scheduled[#scheduled + 1] = { seconds = seconds, task = fn,
+                fn = function() return fn(unpack(args)) end }
+        end,
         unschedule = function() end,
         setDirty = function() dirty = dirty + 1 end,
         suspend = function() end,
@@ -687,13 +691,58 @@ describe("main.lua", function()
             end)
         end)
 
+        it("after a wake, looks again every 3 seconds while there is no network", function()
+            with_link(true, function()
+                run({ false, {}, "Network is unreachable", "connection" }, function(plugin, _, posts)
+                    plugin:onResume()
+                    assert.are.equal(8, scheduled[1].seconds)
+                    scheduled[1].fn()
+                    assert.are.equal(1, #posts)
+                    assert.are.equal(3, scheduled[2].seconds)
+                    connected = false -- KOReader itself says so: nothing is sent
+                    scheduled[2].fn()
+                    connected = true
+                    assert.are.equal(1, #posts)
+                    assert.are.equal(3, scheduled[3].seconds)
+                    -- Asleep again before the next look: it does nothing.
+                    HATelemetry._asleep = true
+                    scheduled[3].fn()
+                    assert.are.equal(3, #scheduled)
+                end)
+            end)
+        end)
+
+        it("after a wake, stops looking once a check-in works, fails otherwise, or 20 looks pass", function()
+            with_link(true, function()
+                run({ true, {} }, function(plugin, _, posts)
+                    plugin:onResume()
+                    scheduled[1].fn()
+                    assert.are.equal(1, #posts)
+                    assert.are.equal(1, #scheduled)
+                end)
+                -- Home Assistant not answering costs seconds each time: once only.
+                run({ false, {}, "timeout", "connection" }, function(plugin)
+                    plugin:onResume()
+                    scheduled[1].fn()
+                    assert.are.equal(1, #scheduled)
+                end)
+                run({ false, {}, "Network is unreachable", "connection" }, function(plugin, _, posts)
+                    plugin:onResume()
+                    for look = 1, 30 do
+                        if scheduled[look] then scheduled[look].fn() end
+                    end
+                    assert.are.equal(21, #posts)
+                end)
+            end)
+        end)
+
         it("checks in when the network comes up, unless one just went through", function()
             with_link(true, function()
                 run({ true, {} }, function(plugin)
                     plugin:onNetworkConnected()
                     assert.are.equal(1, #scheduled)
                     assert.are.equal(1, scheduled[1].seconds)
-                    assert.are.equal(plugin.push, scheduled[1].fn)
+                    assert.are.equal(HATelemetry.pushAfterWake, scheduled[1].task)
                     HATelemetry._asleep = true
                     plugin:onNetworkConnected()
                     HATelemetry._asleep = false

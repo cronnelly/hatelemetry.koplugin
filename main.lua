@@ -357,7 +357,7 @@ function HATelemetry:onSuspend()
         UIManager:unschedule(self.pushLoop)
     end
     if self.settings.enabled then
-        UIManager:unschedule(self.push) -- cancel any delayed "on"
+        UIManager:unschedule(HATelemetry.pushAfterWake) -- cancel any delayed "on"
         self:push(false)
     end
 end
@@ -369,7 +369,19 @@ function HATelemetry:onResume()
     end
     if self.settings.enabled then
         -- wait for WiFi to reconnect, then push "on"
-        UIManager:scheduleIn(self.settings.resume_delay, self.push, self, true)
+        UIManager:scheduleIn(self.settings.resume_delay, HATelemetry.pushAfterWake, 20)
+    end
+end
+
+--- The check-in after a wake. WiFi may need longer than the delay: while there is no
+-- network yet (which is known at once, nothing waits), look again every 3 seconds.
+function HATelemetry.pushAfterWake(tries)
+    local self = HATelemetry._current
+    if not self or not self.settings.enabled or HATelemetry._asleep then return end
+    local ok, err = self:push(true)
+    if ok or tries <= 0 then return end
+    if err == "No network connection" or tostring(err):lower():find("unreachable", 1, true) then
+        UIManager:scheduleIn(3, HATelemetry.pushAfterWake, tries - 1)
     end
 end
 
@@ -378,8 +390,8 @@ end
 function HATelemetry:onNetworkConnected()
     if not self.settings.enabled or HATelemetry._asleep then return end
     if os.time() - (HATelemetry._last_ok or 0) < 10 then return end -- one just went through
-    UIManager:unschedule(self.push)
-    UIManager:scheduleIn(1, self.push, self, true)
+    UIManager:unschedule(HATelemetry.pushAfterWake)
+    UIManager:scheduleIn(1, HATelemetry.pushAfterWake, 0)
 end
 
 function HATelemetry:onNetworkDisconnected()
