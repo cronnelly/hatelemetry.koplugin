@@ -65,6 +65,16 @@ function Realtime.running()
     return state.pid ~= nil
 end
 
+--- How the link is held right now: "sse", "long_poll" or "off". The helper says so in
+-- a file; one that isn't running holds nothing, whatever the file says.
+function Realtime.transport()
+    if not Realtime.running() then return "off" end
+    local file = io.open(Proto.STATE)
+    local how = file and file:read("*l")
+    if file then file:close() end
+    return (how == "sse" or how == "long_poll") and how or "off"
+end
+
 --- Stops the helper, if there is one.
 function Realtime.stop()
     if not state.pid then return end
@@ -74,13 +84,15 @@ function Realtime.stop()
     state.pid, state.started = nil, 0
 end
 
---- Makes sure the helper runs, with this heartbeat. `dir` is the plugin's folder,
--- `on_ring` is called (from the input loop) for each ring, `now` is in seconds.
+--- Makes sure the helper runs, with this heartbeat and long-poll wait. `dir` is the
+-- plugin's folder, `on_ring` is called (from the input loop) for each ring, `now` is
+-- in seconds.
 -- Returns whether it runs, and why not when that is worth a log line.
-function Realtime.hold(heartbeat, dir, on_ring, now)
+function Realtime.hold(heartbeat, dir, on_ring, now, wait)
     state.on_ring = on_ring
+    wait = wait or Proto.WAIT
     if Realtime.running() then
-        if heartbeat == state.heartbeat then return true end
+        if heartbeat == state.heartbeat and wait == state.wait then return true end
         Realtime.stop()
     end
     if state.broken then return false end
@@ -97,10 +109,11 @@ function Realtime.hold(heartbeat, dir, on_ring, now)
     local pid, err = require("ffi/util").runInSubProcess(function()
         -- KOReader's screen, input devices and files are not the helper's business.
         for fd = 3, 255 do C.close(fd) end
-        C.execl("./luajit", "luajit", script, tostring(heartbeat), ffi.cast("char *", nil))
+        C.execl("./luajit", "luajit", script, tostring(heartbeat), tostring(wait),
+            ffi.cast("char *", nil))
     end)
     if not pid then return false, tostring(err) end
-    state.pid, state.started, state.heartbeat = pid, now, heartbeat
+    state.pid, state.started, state.heartbeat, state.wait = pid, now, heartbeat, wait
     return true
 end
 

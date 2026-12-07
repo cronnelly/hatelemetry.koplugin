@@ -109,6 +109,10 @@ function HATelemetry:collect(reading_override)
     if self.ui and self.ui.appstore then
         PluginUpdates.add_to_snapshot(snap, G_reader_settings:readSetting(UPDATES_KEY))
     end
+    -- How the realtime link is held at this moment. Home Assistant can't see a reader
+    -- leave through a proxy, so the reader says it.
+    local ok_how, how = pcall(Realtime.transport)
+    if ok_how then snap.realtime = how end
     return snap
 end
 
@@ -195,7 +199,14 @@ function HATelemetry:commandDeps()
             UIManager:scheduleIn(1, self.push, self, true)
         end,
         turn_page = function(rel)
-            if self.ui then self.ui:handleEvent(Event:new("GotoViewRel", rel)) end
+            if not self.ui then return end
+            self.ui:handleEvent(Event:new("GotoViewRel", rel))
+            -- A page turned from Home Assistant is somebody reading: tell KOReader's
+            -- sleep and dimming timers what a touch on the screen tells them. Page
+            -- turns only: a frontlight automation must not keep a reader awake.
+            if self.ui.document and UIManager.event_hook then
+                pcall(UIManager.event_hook.execute, UIManager.event_hook, "InputEvent")
+            end
         end,
         goto_page = function(n)
             if self.ui then self.ui:handleEvent(Event:new("GotoPage", n)) end
@@ -299,7 +310,7 @@ function HATelemetry:realtimeLink(offer)
             return Realtime.stop()
         end
         local _, why = Realtime.hold(offer.heartbeat, self.path or "plugins/hatelemetry.koplugin",
-            HATelemetry.onRing, os.time())
+            HATelemetry.onRing, os.time(), offer.wait)
         if why then logger.info("[HATelemetry]: realtime link -", why) end
     end)
     if not ok then logger.info("[HATelemetry]: realtime link -", err) end

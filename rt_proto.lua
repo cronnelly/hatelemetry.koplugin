@@ -7,8 +7,18 @@ local Proto = {}
 -- KOReader maps to nothing, into this named pipe.
 Proto.RING_CODE = 20131
 Proto.FIFO = "/tmp/hatelemetry.ring"
+-- The helper writes here how it holds the link right now: "sse", "long_poll" or "off".
+Proto.STATE = "/tmp/hatelemetry.link"
 
 Proto.HEARTBEAT = 50
+-- A long poll, the second way: one request that Home Assistant answers on a ring, or
+-- empty after this many seconds.
+Proto.WAIT = 50
+-- A stream that opens and is cut before its second heartbeat, this often in a row,
+-- is a path that doesn't carry streams: the helper falls back to long polls.
+Proto.CUTS = 2
+-- Failed tries in an hour before the helper stops trying until the next wake.
+Proto.BUDGET = 6
 -- Proxies end a response after a while (Varnish's default: 600 s). The helper opens a
 -- new stream by itself once the next heartbeat would land past this.
 Proto.MAX_AGE = 590
@@ -17,12 +27,16 @@ Proto.MIN_GAP = 2
 Proto.BURST = 60 -- a page-turn button used for reading stays well under this
 Proto.WINDOW = 600
 
---- What a check-in's reply offers, made safe: { heartbeat = seconds }, or nil for none.
+--- What a check-in's reply offers, made safe: { heartbeat = seconds, wait = seconds },
+-- or nil for none.
 function Proto.offer(raw)
     if type(raw) ~= "table" then return nil end
     local heartbeat = tonumber(raw.heartbeat)
     if not heartbeat or heartbeat ~= heartbeat then heartbeat = Proto.HEARTBEAT end
-    return { heartbeat = math.floor(math.max(15, math.min(540, heartbeat))) }
+    local wait = tonumber(raw.wait)
+    if not wait or wait ~= wait then wait = Proto.WAIT end
+    return { heartbeat = math.floor(math.max(15, math.min(540, heartbeat))),
+        wait = math.floor(math.max(5, math.min(540, wait))) }
 end
 
 --- The request that opens the stream.
@@ -31,6 +45,68 @@ function Proto.request(cfg, heartbeat)
         "GET /api/webhook/%s?hb=%d HTTP/1.1\r\nHost: %s\r\nAccept: text/event-stream\r\n"
         .. "User-Agent: hatelemetry.koplugin\r\n\r\n",
         cfg.webhook_id, heartbeat, cfg.host)
+end
+
+--- The request for one long poll.
+function Proto.poll_request(cfg, wait)
+    return string.format(
+        "POST /api/webhook/%s?wait=%d HTTP/1.1\r\nHost: %s\r\nContent-Length: 0\r\n"
+        .. "Connection: close\r\nUser-Agent: hatelemetry.koplugin\r\n\r\n",
+        cfg.webhook_id, wait, cfg.host)
+end
+
+--- Reads what has arrived of a long poll's reply. Returns its status (nil until the
+-- headers are complete), whether nothing more needs reading, whether it is a long
+-- poll's answer at all, whether it rings, and the reason if it says to stop.
+-- The answer is one small flat object, so no JSON or chunk decoding is needed.
+function Proto.poll_reply(raw)
+    local head_end = raw:find("\r\n\r\n", 1, true)
+    local status = head_end and tonumber(raw:match("^HTTP/%d%.%d (%d%d%d)"))
+    if not status then return nil, false, false, false, nil end
+    local body = raw:sub(head_end + 4)
+    local done = status ~= 200 or body:find("}", 1, true) ~= nil
+    return status, done, body:find('"ring"', 1, true) ~= nil,
+        body:find('"ring"%s*:%s*true') ~= nil, body:match('"bye"%s*:%s*"(%a+)"')
+end
+
+--- The ladder the helper stands on: the stream first, long polls second, and below
+-- that nothing but the timed check-ins. It starts at the top every time it starts.
+function Proto.ladder()
+    return { mode = "sse", cuts = 0, tries = 0, failed = {} }
+end
+
+--- What to do after one try on the ladder ended. `outcome` is one of
+--   "worked"   it held and ended the normal way (a renewed stream, an answered poll)
+--   "dropped"  it had been working, then broke
+--   "later"    Home Assistant said it is away
+--   "network"  no connection came about
+--   "absent"   this way isn't there: a refusal, or no first line through a proxy
+--   "cut"      it started and was cut short
+-- Returns the seconds to wait before the next try, or nil: stop trying. `l.mode`
+-- says which way the next try goes.
+function Proto.step(l, outcome, now)
+    if outcome == "worked" then
+        l.tries, l.cuts = 0, 0
+        return 0
+    elseif outcome == "later" then
+        -- Not counted: Home Assistant will be back, and asking is cheap at this pace.
+        -- A stream cut by Home Assistant going away says nothing about the path.
+        l.tries, l.cuts = l.tries + 1, 0
+        return math.max(30, Proto.backoff(l.tries))
+    elseif outcome == "absent" or (outcome == "cut" and l.cuts + 1 >= Proto.CUTS) then
+        if l.mode ~= "sse" and outcome == "absent" then return nil end
+        if l.mode == "sse" then
+            l.mode, l.tries, l.cuts = "long_poll", 0, 0
+            return 0
+        end
+    end
+    if outcome == "dropped" then l.tries, l.cuts = 0, 0 end
+    if outcome == "cut" then l.cuts = l.cuts + 1 end
+    l.tries = l.tries + 1
+    while l.failed[1] and l.failed[1] <= now - 3600 do table.remove(l.failed, 1) end
+    l.failed[#l.failed + 1] = now
+    if #l.failed > Proto.BUDGET then return nil end
+    return Proto.backoff(l.tries)
 end
 
 --- Seconds to wait before the nth try in a row (1, 2, …): 5 s doubling to 5 minutes.

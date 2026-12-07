@@ -600,6 +600,66 @@ describe("main.lua", function()
             end)
         end)
 
+        it("passes the long poll's wait on, within bounds", function()
+            with_link(true, function()
+                local waits = {}
+                Realtime.hold = function(_, _, _, _, wait) waits[#waits + 1] = wait return true end
+                run({ true, {}, nil, nil, { heartbeat = 50, wait = 120 } }, function(plugin)
+                    plugin:push(true)
+                end)
+                run({ true, {}, nil, nil, { heartbeat = 50, wait = "all day" } }, function(plugin)
+                    plugin:push(true)
+                end)
+                assert.are.same({ 120, 50 }, waits)
+            end)
+        end)
+
+        it("says with every check-in how the link is held", function()
+            local real = Realtime.transport
+            local ok, err = pcall(function()
+                run({ true, {} }, function(plugin, _, posts)
+                    plugin:push(true)
+                    assert.are.equal("off", posts[1].realtime) -- no helper runs here
+                    Realtime.transport = function() return "long_poll" end
+                    plugin:push(true)
+                    assert.are.equal("long_poll", posts[2].realtime)
+                    Realtime.transport = function() error("no such file") end
+                    assert.is_true(plugin:push(true))
+                    assert.is_nil(posts[3].realtime)
+                end)
+            end)
+            Realtime.transport = real
+            if not ok then error(err, 0) end
+        end)
+
+        it("counts a page turned from Home Assistant as somebody reading, nothing else", function()
+            run({ true, {} }, function(plugin)
+                local hooks, events = {}, {}
+                UIManager.event_hook = { execute = function(_, name) hooks[#hooks + 1] = name end }
+                plugin.ui.handleEvent = function(_, ev) events[#events + 1] = ev.name end
+                local Commands = require("commands")
+                local ok, err = pcall(function()
+                    -- In the library there is no page to turn.
+                    Commands.apply({ type = "page_turn", value = 1 }, plugin:commandDeps())
+                    assert.are.same({}, hooks)
+                    plugin.ui.document = {}
+                    Commands.apply({ type = "page_turn", value = 1 }, plugin:commandDeps())
+                    assert.are.same({ "InputEvent" }, hooks)
+                    assert.are.same({ "GotoViewRel", "GotoViewRel" }, events)
+                    Commands.apply({ type = "refresh" }, plugin:commandDeps())
+                    Commands.apply({ type = "set_frontlight", value = 5 }, plugin:commandDeps())
+                    Commands.apply({ type = "goto_chapter", value = 1 }, plugin:commandDeps())
+                    assert.are.same({ "InputEvent" }, hooks)
+                    -- A KOReader without the hook still turns the page.
+                    UIManager.event_hook = nil
+                    Commands.apply({ type = "page_turn", value = -1 }, plugin:commandDeps())
+                    assert.are.equal(3, #events)
+                end)
+                UIManager.event_hook = nil
+                if not ok then error(err, 0) end
+            end)
+        end)
+
         it("stops for sleep before the last check-in, whose offer starts nothing", function()
             with_link(true, function()
                 run({ true, {}, nil, nil, OFFER }, function(plugin, _, posts)
