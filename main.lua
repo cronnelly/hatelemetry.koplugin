@@ -358,6 +358,9 @@ end
 
 --- Periodic push loop that reschedules itself while awake.
 function HATelemetry:pushLoop(skip_first)
+    -- KOReader makes a new plugin object when a book opens or closes. The loop may have
+    -- been started on an earlier one, which no longer sees the book.
+    self = HATelemetry._current or self
     if not self.settings.loop_enabled then return end
     if not skip_first then
         self:push(true)

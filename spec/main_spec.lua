@@ -551,6 +551,23 @@ describe("main.lua", function()
         end)
     end)
 
+    it("the timed check-in goes through the plugin object alive now, not the one that started it", function()
+        run({ true, {} }, function(plugin)
+            plugin.settings.loop_enabled = true
+            plugin:pushLoop(true)
+            assert.are.equal(1, #scheduled)
+            -- A book was opened: KOReader made a new plugin object, which sees it.
+            local checked_in
+            local newer = setmetatable({ settings = plugin.settings,
+                push = function(me) checked_in = me end }, HATelemetry)
+            HATelemetry._current = newer
+            scheduled[1].fn()
+            assert.are.equal(newer, checked_in)
+            assert.are.equal(2, #scheduled)
+            plugin.settings.loop_enabled = nil
+        end)
+    end)
+
     it("says the result again shortly after a command Home Assistant shows as state, once", function()
         local reply = { true, { { type = "set_frontlight_power", value = true },
             { type = "sync_now" }, { type = "set_warmth", value = 3 } } }
