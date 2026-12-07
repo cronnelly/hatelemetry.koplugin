@@ -86,11 +86,22 @@ function Commands.apply(cmd, deps)
     end
 end
 
+-- Commands whose result Home Assistant shows as state. The check-in that fetched one
+-- said how things were before it; the plugin says it again afterwards. Not page turns
+-- (many, and the page number can wait like any page read), not set_wifi (the network
+-- coming up checks in by itself), not what ends or suspends KOReader.
+Commands.SHOWN = { set_frontlight = true, set_frontlight_power = true, set_warmth = true,
+    goto_page = true, goto_chapter = true, toggle_bookmark = true }
+
+--- Applies the list. Returns true when one of them is in Commands.SHOWN.
 function Commands.apply_all(cmds, deps)
-    if type(cmds) ~= "table" then return end
+    if type(cmds) ~= "table" then return false end
+    local shown = false
     for _, cmd in ipairs(cmds) do
         Commands.apply(cmd, deps)
+        if type(cmd) == "table" and Commands.SHOWN[cmd.type] then shown = true end
     end
+    return shown
 end
 
 return Commands

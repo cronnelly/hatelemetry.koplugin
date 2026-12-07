@@ -194,10 +194,7 @@ function HATelemetry:commandDeps()
                 UIManager:scheduleIn(tonumber(timeout), function() UIManager:close(msg) end)
             end
         end,
-        request_sync = function()
-            -- Reenvia a telemetria no próximo ciclo curto.
-            UIManager:scheduleIn(1, self.push, self, true)
-        end,
+        request_sync = function() self:confirmSoon() end,
         turn_page = function(rel)
             if not self.ui then return end
             self.ui:handleEvent(Event:new("GotoViewRel", rel))
@@ -283,7 +280,8 @@ function HATelemetry:push(reading)
     -- Not on the way to sleep: that check-in's reply offers the link too.
     if reading ~= false then self:realtimeLink(offer) end
     if commands and #commands > 0 then
-        Commands.apply_all(commands, self:commandDeps())
+        local shown = Commands.apply_all(commands, self:commandDeps())
+        if shown and reading ~= false then self:confirmSoon() end
     elseif reading ~= false then
         -- Not on the way to sleep, and not when a command (restart, suspend) may be
         -- about to end this process. Guarded: this must never fail a check-in.
@@ -293,6 +291,26 @@ function HATelemetry:push(reading)
         end
     end
     return true, nil
+end
+
+--- Home Assistant shows what the reader last said, and the check-in that fetched a
+-- command said it before the command was applied: say it again, once, shortly after.
+-- Counted with the ring check-ins, so that commands which keep coming can't make this
+-- loop; past that budget the next timed check-in says it.
+function HATelemetry:confirmSoon()
+    UIManager:unschedule(HATelemetry.confirm)
+    local times = HATelemetry._ring_times or {}
+    HATelemetry._ring_times = times
+    local now = os.time()
+    if RtProto.next_allowed(times, now) > now + RtProto.MIN_GAP then return end
+    UIManager:scheduleIn(0.5, HATelemetry.confirm)
+end
+
+function HATelemetry.confirm()
+    local self = HATelemetry._current
+    if not self or not self.settings.enabled or HATelemetry._asleep then return end
+    table.insert(HATelemetry._ring_times, os.time())
+    self:push(true)
 end
 
 -- Realtime link ------------------------------------------------------------
@@ -369,6 +387,7 @@ function HATelemetry:onSuspend()
     end
     if self.settings.enabled then
         UIManager:unschedule(HATelemetry.pushAfterWake) -- cancel any delayed "on"
+        UIManager:unschedule(HATelemetry.confirm)
         self:push(false)
     end
 end

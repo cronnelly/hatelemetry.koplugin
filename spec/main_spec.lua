@@ -18,7 +18,11 @@ describe("main.lua", function()
             scheduled[#scheduled + 1] = { seconds = seconds, task = fn,
                 fn = function() return fn(unpack(args)) end }
         end,
-        unschedule = function() end,
+        unschedule = function(_, fn)
+            for i = #scheduled, 1, -1 do
+                if scheduled[i].task == fn then table.remove(scheduled, i) end
+            end
+        end,
         setDirty = function() dirty = dirty + 1 end,
         suspend = function() end,
         broadcastEvent = function() end,
@@ -544,6 +548,56 @@ describe("main.lua", function()
                 assert.is_true(plugin:push(true))
                 assert.is_not_nil(HATelemetry._updates_check)
             end)
+        end)
+    end)
+
+    it("says the result again shortly after a command Home Assistant shows as state, once", function()
+        local reply = { true, { { type = "set_frontlight_power", value = true },
+            { type = "sync_now" }, { type = "set_warmth", value = 3 } } }
+        run(reply, function(plugin, _, posts)
+            plugin:push(true)
+            assert.are.equal(1, #scheduled)
+            assert.are.equal(HATelemetry.confirm, scheduled[1].task)
+            assert.are.equal(0.5, scheduled[1].seconds)
+            reply[2] = {}
+            scheduled[1].fn()
+            assert.are.equal(2, #posts)
+            assert.are.equal(1, #scheduled)
+        end)
+    end)
+
+    it("says nothing again after commands that show no state, on the way to sleep, or asleep", function()
+        for _, cmd in ipairs({ { type = "page_turn", value = 1 }, { type = "show_message", text = "x" },
+            { type = "set_wifi", value = true }, { type = "suspend" }, { type = "refresh" } }) do
+            run({ true, { cmd } }, function(plugin)
+                plugin:push(true)
+                assert.are.equal(0, #scheduled)
+            end)
+        end
+        local reply = { true, { { type = "set_warmth", value = 3 } } }
+        run(reply, function(plugin, _, posts)
+            plugin:push(false)
+            assert.are.equal(0, #scheduled)
+            plugin:push(true)
+            assert.are.equal(1, #scheduled)
+            HATelemetry._asleep = true
+            scheduled[1].fn()
+            assert.are.equal(2, #posts)
+            HATelemetry._asleep = false
+            plugin:push(true)
+            plugin:onSuspend()
+            assert.are.equal(0, #scheduled)
+        end)
+    end)
+
+    it("stops saying it again once the budget for ring check-ins is used up", function()
+        run({ true, { { type = "set_warmth", value = 3 } } }, function(plugin)
+            HATelemetry._ring_times = {}
+            for _ = 1, require("rt_proto").BURST do
+                table.insert(HATelemetry._ring_times, os.time())
+            end
+            plugin:push(true)
+            assert.are.equal(0, #scheduled)
         end)
     end)
 
