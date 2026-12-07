@@ -7,10 +7,13 @@
 --   ./luajit plugins/hatelemetry.koplugin/rtlink.lua <heartbeat seconds>
 -- It reads ha_config.lua itself, so the webhook id is never on a command line.
 local dir = arg[0]:match("^(.*)/[^/]*$") or "."
+local real_print = print
+print = function() end -- luacheck: ignore (setupkoenv.lua says three lines at every start)
 if not pcall(dofile, "setupkoenv.lua") then
     package.path = "common/?.lua;frontend/?.lua;" .. package.path
     package.cpath = "common/?.so;libs/?.so;" .. package.cpath
 end
+print = real_print -- luacheck: ignore
 package.path = dir .. "/?.lua;" .. package.path
 
 local ffi = require("ffi")
