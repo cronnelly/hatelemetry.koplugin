@@ -38,8 +38,8 @@ local HATelemetry = WidgetContainer:extend{
 }
 
 HATelemetry.default_settings = {
-    enabled = false,
-    loop_enabled = false,
+    enabled = true,      -- check in on sleep/wake and open/close; the menu switches it off
+    loop_enabled = true, -- and on the timed loop while awake
     interval = 300,   -- periodic push interval (s) while awake
     resume_delay = 8, -- wait after wake for WiFi (s)
     updates_check_days = 3, -- online plugin-update check, where AppStore is installed
@@ -49,7 +49,8 @@ function HATelemetry:loadSettings()
     local saved = G_reader_settings:readSetting("hatelemetry") or {}
     self.settings = {}
     for k, default in pairs(self.default_settings) do
-        self.settings[k] = (saved[k] ~= nil) and saved[k] or default
+        -- Not "saved[k] or default": a saved false must stay false now that defaults are true.
+        if saved[k] ~= nil then self.settings[k] = saved[k] else self.settings[k] = default end
     end
 end
 

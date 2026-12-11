@@ -8,7 +8,9 @@ describe("main.lua", function()
     local connected = true
     local cfg = { host = "ha.example.com", port = 443, https = true, webhook_id = "abc123",
         token = "left over from REST mode" }
-    local saved_settings = { entity_prefix = "old_rest_prefix", enabled = true, interval = 120 }
+    -- This reader has the timed loop switched off (it is on by default).
+    local saved_settings = { entity_prefix = "old_rest_prefix", enabled = true, loop_enabled = false,
+        interval = 120 }
 
     local UIManager = {
         show = function(_, widget) shown[#shown + 1] = widget end,
@@ -549,6 +551,50 @@ describe("main.lua", function()
                 assert.is_not_nil(HATelemetry._updates_check)
             end)
         end)
+    end)
+
+    -- Runs fn with the plugin's settings as KOReader would have saved them.
+    local function with_saved(settings, fn)
+        local kept = {}
+        for k, v in pairs(saved_settings) do kept[k] = v; saved_settings[k] = nil end
+        for k, v in pairs(settings) do saved_settings[k] = v end
+        local ok, err = pcall(run, { true, {} }, fn)
+        for k in pairs(saved_settings) do saved_settings[k] = nil end
+        for k, v in pairs(kept) do saved_settings[k] = v end
+        if not ok then error(err, 0) end
+    end
+
+    it("a reader with nothing saved checks in on events and on the timed loop", function()
+        with_saved({}, function(plugin)
+            assert.is_true(plugin.settings.enabled)
+            assert.is_true(plugin.settings.loop_enabled)
+        end)
+    end)
+
+    it("a reader that switched check-ins or the timed loop off keeps them off", function()
+        with_saved({ enabled = false, loop_enabled = false }, function(plugin)
+            assert.is_false(plugin.settings.enabled)
+            assert.is_false(plugin.settings.loop_enabled)
+        end)
+        with_saved({ enabled = true, loop_enabled = false }, function(plugin)
+            assert.is_true(plugin.settings.enabled)
+            assert.is_false(plugin.settings.loop_enabled)
+        end)
+    end)
+
+    it("a new reader whose ha_config.lua is not filled in starts, sends nothing and keeps its loop", function()
+        cfg.webhook_id = "ColeSeuWebhookIdAqui"
+        local ok, err = pcall(with_saved, {}, function(plugin, _, posts)
+            HATelemetry._initialized = nil -- a real start: init() checks in and starts the loop
+            assert.has_no.errors(function() plugin:init() end)
+            assert.are.equal(0, #posts)
+            assert.are.equal(1, #scheduled)
+            assert.has_no.errors(scheduled[1].fn)
+            assert.are.equal(0, #posts)
+            assert.are.equal(2, #scheduled)
+        end)
+        cfg.webhook_id = "abc123"
+        if not ok then error(err, 0) end
     end)
 
     it("the timed check-in goes through the plugin object alive now, not the one that started it", function()
