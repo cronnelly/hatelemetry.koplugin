@@ -39,17 +39,19 @@ end
 
 -- json_decode: function(string) -> table
 -- Retorna sempre uma lista (array) de comandos (pode ser vazia), and whether the
--- reply came from the integration: it always answers with a "commands" list.
+-- reply came from the integration: it always answers with a "commands" list. Third:
+-- the reply's "realtime" offer as it came (see rt_proto.lua), or nil.
 function HAWebhook.parse_commands(response_body, json_decode)
     if not response_body or response_body == "" then return {}, false end
     local ok, decoded = pcall(json_decode, response_body)
     if not ok or type(decoded) ~= "table" then return {}, false end
     local cmds = decoded.commands
     if type(cmds) ~= "table" then return {}, false end
-    return cmds, true
+    return cmds, true, decoded.realtime
 end
 
--- Envia o snapshot e devolve ok(boolean), commands(list), err(string|nil), kind(string|nil).
+-- Envia o snapshot e devolve ok(boolean), commands(list), err(string|nil), kind(string|nil),
+-- and the reply's "realtime" offer (untrusted, may be nil).
 function HAWebhook.post(cfg, snapshot)
     local http = cfg.https == true and require("ssl.https") or require("socket.http")
     local ltn12 = require("ltn12")
@@ -74,14 +76,14 @@ function HAWebhook.post(cfg, snapshot)
         return false, {}, tostring(code) .. " | " .. table.concat(response_body), "http"
     end
 
-    local commands, recognised =
+    local commands, recognised, offer =
         HAWebhook.parse_commands(table.concat(response_body), rapidjson.decode)
     if not recognised then
         -- Home Assistant answers 200 with an empty body for a webhook id it doesn't know.
         return false, {}, "Home Assistant answered, but not its KOReader integration."
             .. " Check webhook_id.", "reply"
     end
-    return true, commands, nil, nil
+    return true, commands, nil, nil, offer
 end
 
 return HAWebhook

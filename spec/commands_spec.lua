@@ -75,6 +75,15 @@ describe("Commands.apply", function()
         assert.is_true(calls.sync)
     end)
 
+    it("apply_all says whether a command changed something Home Assistant shows", function()
+        local deps = make_deps()
+        assert.is_true(Commands.apply_all({ { type = "page_turn", value = 1 },
+            { type = "set_frontlight_power", value = false } }, deps))
+        assert.is_false(Commands.apply_all({ { type = "page_turn", value = 1 },
+            { type = "set_wifi", value = true }, { type = "show_message", text = "x" }, "junk" }, deps))
+        assert.is_false(Commands.apply_all(nil, deps))
+    end)
+
     it("set_warmth ajusta o warmth do frontlight", function()
         local deps, calls = make_deps()
         Commands.apply({ type = "set_warmth", value = 75 }, deps)

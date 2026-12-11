@@ -13,8 +13,16 @@ describe("main.lua", function()
     local UIManager = {
         show = function(_, widget) shown[#shown + 1] = widget end,
         close = function() end,
-        scheduleIn = function(_, seconds, fn) scheduled[#scheduled + 1] = { seconds = seconds, fn = fn } end,
-        unschedule = function() end,
+        scheduleIn = function(_, seconds, fn, ...)
+            local args = { ... }
+            scheduled[#scheduled + 1] = { seconds = seconds, task = fn,
+                fn = function() return fn(unpack(args)) end }
+        end,
+        unschedule = function(_, fn)
+            for i = #scheduled, 1, -1 do
+                if scheduled[i].task == fn then table.remove(scheduled, i) end
+            end
+        end,
         setDirty = function() dirty = dirty + 1 end,
         suspend = function() end,
         broadcastEvent = function() end,
@@ -73,11 +81,13 @@ describe("main.lua", function()
         shown, dirty, logged, scheduled, store = {}, 0, {}, {}, {}
         HATelemetry._updates_check = nil
         HATelemetry._rechecked_at = nil
+        HATelemetry._asleep, HATelemetry._last_ok = nil, nil
+        HATelemetry._ring_waiting, HATelemetry._ring_times = nil, nil
         local posts = {}
         local real_post, real_settings = HAWebhook.post, rawget(_G, "G_reader_settings")
         HAWebhook.post = function(_, snapshot)
             posts[#posts + 1] = snapshot
-            return reply[1], reply[2], reply[3], reply[4]
+            return reply[1], reply[2], reply[3], reply[4], reply[5]
         end
         _G.G_reader_settings = {
             readSetting = function(_, key)
@@ -537,6 +547,341 @@ describe("main.lua", function()
                 store[UPDATES_KEY] = checked_days_ago(4)
                 assert.is_true(plugin:push(true))
                 assert.is_not_nil(HATelemetry._updates_check)
+            end)
+        end)
+    end)
+
+    it("the timed check-in goes through the plugin object alive now, not the one that started it", function()
+        run({ true, {} }, function(plugin)
+            plugin.settings.loop_enabled = true
+            plugin:pushLoop(true)
+            assert.are.equal(1, #scheduled)
+            -- A book was opened: KOReader made a new plugin object, which sees it.
+            local checked_in
+            local newer = setmetatable({ settings = plugin.settings,
+                push = function(me) checked_in = me end }, HATelemetry)
+            HATelemetry._current = newer
+            scheduled[1].fn()
+            assert.are.equal(newer, checked_in)
+            assert.are.equal(2, #scheduled)
+            plugin.settings.loop_enabled = nil
+        end)
+    end)
+
+    it("says the result again shortly after a command Home Assistant shows as state, once", function()
+        local reply = { true, { { type = "set_frontlight_power", value = true },
+            { type = "sync_now" }, { type = "set_warmth", value = 3 } } }
+        run(reply, function(plugin, _, posts)
+            plugin:push(true)
+            assert.are.equal(1, #scheduled)
+            assert.are.equal(HATelemetry.confirm, scheduled[1].task)
+            assert.are.equal(0.5, scheduled[1].seconds)
+            reply[2] = {}
+            scheduled[1].fn()
+            assert.are.equal(2, #posts)
+            assert.are.equal(1, #scheduled)
+        end)
+    end)
+
+    it("says nothing again after commands that show no state, on the way to sleep, or asleep", function()
+        for _, cmd in ipairs({ { type = "page_turn", value = 1 }, { type = "show_message", text = "x" },
+            { type = "set_wifi", value = true }, { type = "suspend" }, { type = "refresh" } }) do
+            run({ true, { cmd } }, function(plugin)
+                plugin:push(true)
+                assert.are.equal(0, #scheduled)
+            end)
+        end
+        local reply = { true, { { type = "set_warmth", value = 3 } } }
+        run(reply, function(plugin, _, posts)
+            plugin:push(false)
+            assert.are.equal(0, #scheduled)
+            plugin:push(true)
+            assert.are.equal(1, #scheduled)
+            HATelemetry._asleep = true
+            scheduled[1].fn()
+            assert.are.equal(2, #posts)
+            HATelemetry._asleep = false
+            plugin:push(true)
+            plugin:onSuspend()
+            assert.are.equal(0, #scheduled)
+        end)
+    end)
+
+    it("stops saying it again once the budget for ring check-ins is used up", function()
+        run({ true, { { type = "set_warmth", value = 3 } } }, function(plugin)
+            HATelemetry._ring_times = {}
+            for _ = 1, require("rt_proto").BURST do
+                table.insert(HATelemetry._ring_times, os.time())
+            end
+            plugin:push(true)
+            assert.are.equal(0, #scheduled)
+        end)
+    end)
+
+    describe("realtime link", function()
+        local Realtime = require("realtime")
+        local OFFER = { heartbeat = 50, wait = 50 }
+        local calls
+
+        -- Runs fn with the link's process side replaced by a recorder.
+        local function with_link(supported, fn)
+            calls = {}
+            local real = { Realtime.supported, Realtime.hold, Realtime.stop }
+            Realtime.supported = function() return supported end
+            Realtime.hold = function(heartbeat, dir)
+                calls[#calls + 1] = "hold " .. heartbeat .. " " .. dir
+                return true
+            end
+            Realtime.stop = function() calls[#calls + 1] = "stop" end
+            local ok, err = pcall(fn)
+            Realtime.supported, Realtime.hold, Realtime.stop = real[1], real[2], real[3]
+            if not ok then error(err, 0) end
+        end
+
+        it("holds the link when a check-in's reply offers it", function()
+            with_link(true, function()
+                run({ true, {}, nil, nil, OFFER }, function(plugin)
+                    assert.is_true(plugin:push(true))
+                    assert.are.same({ "hold 50 plugins/hatelemetry.koplugin" }, calls)
+                end)
+            end)
+        end)
+
+        it("drops it when the reply doesn't, or the reader can't run the helper", function()
+            with_link(true, function()
+                run({ true, {} }, function(plugin)
+                    assert.is_true(plugin:push(true))
+                    assert.are.same({ "stop" }, calls)
+                end)
+            end)
+            with_link(false, function()
+                run({ true, {}, nil, nil, OFFER }, function(plugin)
+                    assert.is_true(plugin:push(true))
+                    assert.are.same({ "stop" }, calls)
+                end)
+            end)
+        end)
+
+        it("takes a heartbeat from the reply only within bounds", function()
+            with_link(true, function()
+                run({ true, {}, nil, nil, { heartbeat = "0; rm -rf /" } }, function(plugin)
+                    plugin:push(true)
+                    assert.are.same({ "hold 50 plugins/hatelemetry.koplugin" }, calls)
+                end)
+            end)
+        end)
+
+        it("passes the long poll's wait on, within bounds", function()
+            with_link(true, function()
+                local waits = {}
+                Realtime.hold = function(_, _, _, _, wait) waits[#waits + 1] = wait return true end
+                run({ true, {}, nil, nil, { heartbeat = 50, wait = 120 } }, function(plugin)
+                    plugin:push(true)
+                end)
+                run({ true, {}, nil, nil, { heartbeat = 50, wait = "all day" } }, function(plugin)
+                    plugin:push(true)
+                end)
+                assert.are.same({ 120, 50 }, waits)
+            end)
+        end)
+
+        it("says with every check-in how the link is held", function()
+            local real = Realtime.transport
+            local ok, err = pcall(function()
+                run({ true, {} }, function(plugin, _, posts)
+                    plugin:push(true)
+                    assert.are.equal("off", posts[1].realtime) -- no helper runs here
+                    Realtime.transport = function() return "long_poll" end
+                    plugin:push(true)
+                    assert.are.equal("long_poll", posts[2].realtime)
+                    Realtime.transport = function() error("no such file") end
+                    assert.is_true(plugin:push(true))
+                    assert.is_nil(posts[3].realtime)
+                end)
+            end)
+            Realtime.transport = real
+            if not ok then error(err, 0) end
+        end)
+
+        it("counts a page turned from Home Assistant as somebody reading, nothing else", function()
+            run({ true, {} }, function(plugin)
+                local hooks, events = {}, {}
+                UIManager.event_hook = { execute = function(_, name) hooks[#hooks + 1] = name end }
+                plugin.ui.handleEvent = function(_, ev) events[#events + 1] = ev.name end
+                local Commands = require("commands")
+                local ok, err = pcall(function()
+                    -- In the library there is no page to turn.
+                    Commands.apply({ type = "page_turn", value = 1 }, plugin:commandDeps())
+                    assert.are.same({}, hooks)
+                    plugin.ui.document = {}
+                    Commands.apply({ type = "page_turn", value = 1 }, plugin:commandDeps())
+                    assert.are.same({ "InputEvent" }, hooks)
+                    assert.are.same({ "GotoViewRel", "GotoViewRel" }, events)
+                    Commands.apply({ type = "refresh" }, plugin:commandDeps())
+                    Commands.apply({ type = "set_frontlight", value = 5 }, plugin:commandDeps())
+                    Commands.apply({ type = "goto_chapter", value = 1 }, plugin:commandDeps())
+                    assert.are.same({ "InputEvent" }, hooks)
+                    -- A KOReader without the hook still turns the page.
+                    UIManager.event_hook = nil
+                    Commands.apply({ type = "page_turn", value = -1 }, plugin:commandDeps())
+                    assert.are.equal(3, #events)
+                end)
+                UIManager.event_hook = nil
+                if not ok then error(err, 0) end
+            end)
+        end)
+
+        it("stops for sleep before the last check-in, whose offer starts nothing", function()
+            with_link(true, function()
+                run({ true, {}, nil, nil, OFFER }, function(plugin, _, posts)
+                    plugin:onSuspend()
+                    assert.are.equal(1, #posts)
+                    assert.are.same({ "stop" }, calls)
+                    plugin:onResume()
+                    plugin:push(true)
+                    assert.are.equal("hold 50 plugins/hatelemetry.koplugin", calls[#calls])
+                end)
+            end)
+        end)
+
+        it("stops when telemetry is switched off or the network goes", function()
+            with_link(true, function()
+                run({ true, {}, nil, nil, OFFER }, function(plugin, items)
+                    item(items, "Send telemetry on sleep/wake & open/close").callback()
+                    assert.is_false(plugin.settings.enabled)
+                    assert.are.same({ "stop" }, calls)
+                    plugin.settings.enabled = true
+                    plugin:onNetworkDisconnected()
+                    assert.are.same({ "stop", "stop" }, calls)
+                end)
+            end)
+        end)
+
+        it("a link that fails does not fail the check-in", function()
+            with_link(true, function()
+                Realtime.hold = function() error("no pipe today") end
+                run({ true, {}, nil, nil, OFFER }, function(plugin)
+                    assert.is_true(plugin:push(true))
+                    assert.is_not_nil(logged[#logged]:find("no pipe today", 1, true))
+                end)
+                Realtime.hold = function() return false, "/tmp/x is not a pipe" end
+                run({ true, {}, nil, nil, OFFER }, function(plugin)
+                    assert.is_true(plugin:push(true))
+                    assert.is_not_nil(logged[#logged]:find("is not a pipe", 1, true))
+                end)
+            end)
+        end)
+
+        it("checks in at once on a ring, once for rings that come together", function()
+            with_link(true, function()
+                run({ true, {} }, function(_, _, posts)
+                    HATelemetry.onRing()
+                    HATelemetry.onRing()
+                    assert.are.equal(1, #scheduled)
+                    assert.are.equal(0, scheduled[1].seconds)
+                    scheduled[1].fn()
+                    assert.are.equal(1, #posts)
+                    assert.is_true(posts[1].reading ~= false)
+                end)
+            end)
+        end)
+
+        it("delays a ring that follows a ring's check-in closely, and still runs it", function()
+            with_link(true, function()
+                run({ true, {} }, function(_, _, posts)
+                    HATelemetry.onRing()
+                    scheduled[1].fn()
+                    HATelemetry.onRing()
+                    assert.are.equal(2, #scheduled)
+                    assert.is_true(scheduled[2].seconds > 0 and scheduled[2].seconds <= 2)
+                    scheduled[2].fn()
+                    assert.are.equal(2, #posts)
+                end)
+            end)
+        end)
+
+        it("ignores a ring while asleep or switched off", function()
+            with_link(true, function()
+                run({ true, {} }, function(plugin, _, posts)
+                    HATelemetry._asleep = true
+                    HATelemetry.onRing()
+                    HATelemetry._asleep = false
+                    plugin.settings.enabled = false
+                    HATelemetry.onRing()
+                    assert.are.equal(0, #scheduled)
+                    -- One that was waiting when the reader went to sleep does nothing.
+                    plugin.settings.enabled = true
+                    HATelemetry.onRing()
+                    HATelemetry._asleep = true
+                    scheduled[1].fn()
+                    assert.are.equal(0, #posts)
+                    HATelemetry._asleep = false
+                    HATelemetry.onRing()
+                    assert.are.equal(2, #scheduled)
+                end)
+            end)
+        end)
+
+        it("after a wake, looks again every 3 seconds while there is no network", function()
+            with_link(true, function()
+                run({ false, {}, "Network is unreachable", "connection" }, function(plugin, _, posts)
+                    plugin:onResume()
+                    assert.are.equal(8, scheduled[1].seconds)
+                    scheduled[1].fn()
+                    assert.are.equal(1, #posts)
+                    assert.are.equal(3, scheduled[2].seconds)
+                    connected = false -- KOReader itself says so: nothing is sent
+                    scheduled[2].fn()
+                    connected = true
+                    assert.are.equal(1, #posts)
+                    assert.are.equal(3, scheduled[3].seconds)
+                    -- Asleep again before the next look: it does nothing.
+                    HATelemetry._asleep = true
+                    scheduled[3].fn()
+                    assert.are.equal(3, #scheduled)
+                end)
+            end)
+        end)
+
+        it("after a wake, stops looking once a check-in works, fails otherwise, or 20 looks pass", function()
+            with_link(true, function()
+                run({ true, {} }, function(plugin, _, posts)
+                    plugin:onResume()
+                    scheduled[1].fn()
+                    assert.are.equal(1, #posts)
+                    assert.are.equal(1, #scheduled)
+                end)
+                -- Home Assistant not answering costs seconds each time: once only.
+                run({ false, {}, "timeout", "connection" }, function(plugin)
+                    plugin:onResume()
+                    scheduled[1].fn()
+                    assert.are.equal(1, #scheduled)
+                end)
+                run({ false, {}, "Network is unreachable", "connection" }, function(plugin, _, posts)
+                    plugin:onResume()
+                    for look = 1, 30 do
+                        if scheduled[look] then scheduled[look].fn() end
+                    end
+                    assert.are.equal(21, #posts)
+                end)
+            end)
+        end)
+
+        it("checks in when the network comes up, unless one just went through", function()
+            with_link(true, function()
+                run({ true, {} }, function(plugin)
+                    plugin:onNetworkConnected()
+                    assert.are.equal(1, #scheduled)
+                    assert.are.equal(1, scheduled[1].seconds)
+                    assert.are.equal(HATelemetry.pushAfterWake, scheduled[1].task)
+                    HATelemetry._asleep = true
+                    plugin:onNetworkConnected()
+                    HATelemetry._asleep = false
+                    assert.is_true(plugin:push(true))
+                    local before = #scheduled
+                    plugin:onNetworkConnected()
+                    assert.are.equal(before, #scheduled)
+                end)
             end)
         end)
     end)
