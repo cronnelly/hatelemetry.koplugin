@@ -7,8 +7,10 @@ local Proto = {}
 -- KOReader maps to nothing, into this named pipe.
 Proto.RING_CODE = 20131
 Proto.FIFO = "/tmp/hatelemetry.ring"
--- The helper writes here how it holds the link right now: "sse", "long_poll" or "off".
+-- The helper writes here how it holds the link right now: "sse", "long_poll" or "off",
+-- or GAVE_UP once it has stopped trying (which the plugin reports as "off").
 Proto.STATE = "/tmp/hatelemetry.link"
+Proto.GAVE_UP = "gave_up"
 
 Proto.HEARTBEAT = 50
 -- A long poll, the second way: one request that Home Assistant answers on a ring, or
@@ -17,8 +19,10 @@ Proto.WAIT = 50
 -- A stream that opens and is cut before its second heartbeat, this often in a row,
 -- is a path that doesn't carry streams: the helper falls back to long polls.
 Proto.CUTS = 2
--- Failed tries in an hour before the helper stops trying until the next wake.
+-- Failed tries in an hour before the helper stops trying. The plugin then starts one
+-- again at a check-in, at most this often (seconds), for a single try down the ladder.
 Proto.BUDGET = 6
+Proto.RETRY_GAP = 60
 -- Proxies end a response after a while (Varnish's default: 600 s). The helper opens a
 -- new stream by itself once the next heartbeat would land past this.
 Proto.MAX_AGE = 590
@@ -74,8 +78,20 @@ end
 
 --- The ladder the helper stands on: the stream first, long polls second, and below
 -- that nothing but the timed check-ins. It starts at the top every time it starts.
-function Proto.ladder()
-    return { mode = "sse", cuts = 0, tries = 0, failed = {} }
+-- `retry`: the helper before this one gave up. This one gets a single try: the stream,
+-- one long poll if the stream is absent or cut, and it stops at the first failure.
+-- A try that works makes it an ordinary helper.
+function Proto.ladder(retry)
+    return { mode = "sse", cuts = 0, tries = 0, failed = {}, retry = retry and true or nil }
+end
+
+--- What the plugin does at a check-in with a helper that runs: "keep" it, "replace" it
+-- (the offer changed), or "retry" (it gave up: start another for a single try).
+-- `age` is the seconds since it started.
+function Proto.at_check_in(same_offer, gave_up, age)
+    if gave_up and age >= Proto.RETRY_GAP then return "retry" end
+    if same_offer or gave_up then return "keep" end
+    return "replace"
 end
 
 --- What to do after one try on the ladder ended. `outcome` is one of
@@ -89,14 +105,14 @@ end
 -- says which way the next try goes.
 function Proto.step(l, outcome, now)
     if outcome == "worked" then
-        l.tries, l.cuts = 0, 0
+        l.tries, l.cuts, l.retry = 0, 0, nil
         return 0
     elseif outcome == "later" then
         -- Not counted: Home Assistant will be back, and asking is cheap at this pace.
         -- A stream cut by Home Assistant going away says nothing about the path.
         l.tries, l.cuts = l.tries + 1, 0
         return math.max(30, Proto.backoff(l.tries))
-    elseif outcome == "absent" or (outcome == "cut" and l.cuts + 1 >= Proto.CUTS) then
+    elseif outcome == "absent" or (outcome == "cut" and l.cuts + 1 >= (l.retry and 1 or Proto.CUTS)) then
         if l.mode ~= "sse" and outcome == "absent" then return nil end
         if l.mode == "sse" then
             l.mode, l.tries, l.cuts = "long_poll", 0, 0
@@ -108,7 +124,7 @@ function Proto.step(l, outcome, now)
     l.tries = l.tries + 1
     while l.failed[1] and l.failed[1] <= now - 3600 do table.remove(l.failed, 1) end
     l.failed[#l.failed + 1] = now
-    if #l.failed > Proto.BUDGET then return nil end
+    if l.retry or #l.failed > Proto.BUDGET then return nil end
     return Proto.backoff(l.tries)
 end
 

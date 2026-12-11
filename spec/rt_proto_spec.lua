@@ -251,6 +251,61 @@ describe("Proto.step", function()
     end)
 end)
 
+describe("a helper started again after one gave up", function()
+    local function steps(ladder, outcomes)
+        local out = {}
+        for i, outcome in ipairs(outcomes) do
+            local delay = Proto.step(ladder, outcome, i)
+            out[i] = delay == nil and "stop" or delay
+        end
+        return out
+    end
+
+    it("tries the stream once and stops at the first failure", function()
+        local ladder = Proto.ladder(true)
+        assert.are.equal("sse", ladder.mode)
+        assert.are.same({ "stop" }, steps(ladder, { "network" }))
+    end)
+
+    it("goes down to one long poll where the stream is absent or cut, and stops if that fails", function()
+        local ladder = Proto.ladder(true)
+        assert.are.same({ 0, "stop" }, steps(ladder, { "absent", "network" }))
+        ladder = Proto.ladder(true)
+        assert.are.same({ 0 }, steps(ladder, { "cut" }))
+        assert.are.equal("long_poll", ladder.mode)
+        assert.are.same({ "stop" }, steps(ladder, { "cut" }))
+    end)
+
+    it("is an ordinary helper again once a try worked", function()
+        local ladder = Proto.ladder(true)
+        assert.are.same({ 0, 5, 10 }, steps(ladder, { "worked", "network", "network" }))
+        ladder = Proto.ladder(true)
+        assert.are.same({ 0, 0, 5 }, steps(ladder, { "absent", "worked", "network" }))
+    end)
+
+    it("still waits, uncounted, while Home Assistant is away", function()
+        local ladder = Proto.ladder(true)
+        assert.are.same({ 30, 30, "stop" }, steps(ladder, { "later", "later", "network" }))
+    end)
+end)
+
+describe("Proto.at_check_in", function()
+    it("keeps a helper that holds the link as offered", function()
+        assert.are.equal("keep", Proto.at_check_in(true, false, 5))
+        assert.are.equal("keep", Proto.at_check_in(true, false, 5000))
+    end)
+
+    it("replaces a helper when the offer changed", function()
+        assert.are.equal("replace", Proto.at_check_in(false, false, 5000))
+    end)
+
+    it("starts one that gave up again, for a single try, but not within a minute of its start", function()
+        assert.are.equal("retry", Proto.at_check_in(true, true, 60))
+        assert.are.equal("retry", Proto.at_check_in(false, true, 300))
+        assert.are.equal("keep", Proto.at_check_in(true, true, 59))
+    end)
+end)
+
 describe("Proto.request", function()
     it("asks for the stream on the webhook", function()
         local cfg = { host = "ha.example.com", port = 443, https = true, webhook_id = "abc123" }

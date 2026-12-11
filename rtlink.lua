@@ -8,7 +8,8 @@
 -- check-ins are always there. The rules are in rt_proto.lua.
 --
 -- Started by realtime.lua, from KOReader's folder, with KOReader's own interpreter:
---   ./luajit plugins/hatelemetry.koplugin/rtlink.lua <heartbeat seconds> <wait seconds>
+--   ./luajit plugins/hatelemetry.koplugin/rtlink.lua <heartbeat seconds> <wait seconds> [retry]
+-- "retry": the helper before this one gave up; this one gets a single try (see Proto.ladder).
 -- It reads ha_config.lua itself, so the webhook id is never on a command line.
 local dir = arg[0]:match("^(.*)/[^/]*$") or "."
 local real_print = print
@@ -182,7 +183,8 @@ local function poll()
     return bye and "later" or "worked"
 end
 
-local ladder = Proto.ladder()
+local retry = arg[3] == "retry"
+local ladder = Proto.ladder(retry)
 hold_as("off")
 while C.getppid() ~= 1 do -- 1: KOReader is gone and init adopted us
     local mode = ladder.mode
@@ -195,9 +197,14 @@ while C.getppid() ~= 1 do -- 1: KOReader is gone and init adopted us
     local way = mode == "sse" and "stream" or "long poll"
     local delay = Proto.step(ladder, outcome, socket.gettime())
     if not delay then
-        say("giving up until the next wake (" .. way .. ": " .. tostring(why or outcome) .. ")")
-        -- Stays, doing nothing, so that the plugin doesn't start another: it ends this
-        -- one when the reader sleeps, and a fresh one starts after the wake.
+        -- A retry that fails says nothing: the helper before it said so, and this
+        -- happens at every check-in for as long as the path is down.
+        if not retry then
+            say("giving up until a later check-in (" .. way .. ": " .. tostring(why or outcome) .. ")")
+        end
+        -- Stays, doing nothing, and says so: the plugin starts another for a single
+        -- try at a later check-in, and a fresh one after a sleep and wake.
+        hold_as(Proto.GAVE_UP)
         while C.getppid() ~= 1 do socket.sleep(60) end
         break
     elseif ladder.mode ~= mode then
